@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Antigravity PreToolUse hook: block git commit/push in ~/Desktop/workflows on leak hits.
+"""Antigravity PreToolUse hook: block git commit/push in ~/Desktop/rig on leak hits.
 
 Scans staged changes (plus working-tree changes when `git add` is chained in the same
 command, and unpushed commits when running `git push`) for:
@@ -15,7 +15,7 @@ Protocol note (per agy-customizations/docs/hooks.md):
 - Therefore, in hook mode (stdin JSON), this script exits 0 and emits
   {"decision": "deny", "reason": "..."} on stdout (plus details on stderr) so
   Antigravity deterministically blocks the tool call.
-- In standalone CLI mode (`experiments_leak_guard.py --check [repo_dir]`), it
+- In standalone CLI mode (`rig_leak_guard.py --check [repo_dir]`), it
   prints findings to stderr and exits with code 2 on violation (0 on clean).
 """
 
@@ -33,15 +33,24 @@ from typing import Any
 
 DEFAULT_REPO_DIR = Path(
     os.environ.get(
-        "WORKFLOWS_REPO_DIR",
-        os.environ.get("EXPERIMENTS_REPO_DIR", os.path.expanduser("~/Desktop/workflows")),
+        "RIG_REPO_DIR",
+        os.environ.get(
+            "WORKFLOWS_REPO_DIR",
+            os.environ.get("EXPERIMENTS_REPO_DIR", os.path.expanduser("~/Desktop/rig")),
+        ),
     )
 ).resolve()
 
 LOCAL_PATTERNS_FILE = Path(
     os.environ.get(
-        "EXPERIMENTS_LOCAL_PATTERNS_FILE",
-        os.path.expanduser("~/.gemini/config/hooks/local_deny_patterns.txt"),
+        "RIG_LOCAL_PATTERNS_FILE",
+        os.environ.get(
+            "WORKFLOWS_LOCAL_PATTERNS_FILE",
+            os.environ.get(
+                "EXPERIMENTS_LOCAL_PATTERNS_FILE",
+                os.path.expanduser("~/.gemini/config/hooks/local_deny_patterns.txt"),
+            ),
+        ),
     )
 )
 
@@ -429,7 +438,7 @@ def _targets_repo(cmd: str, cwd_str: str | None, repo: Path) -> bool:
             if resolved is not None and _is_subpath(resolved, repo):
                 return True
 
-    if str(repo) in cmd or "Desktop/workflows" in cmd:
+    if str(repo) in cmd or "Desktop/rig" in cmd:
         return True
     return False
 

@@ -1,6 +1,10 @@
-# workflows
+# rig
 
-Everything is born from a simple experiment.
+My personal dev rig — tooling, configs, hooks, and small utilities crafted to keep daily work smooth and fast.
+
+## Why "rig"?
+
+A *rig* is a tuned set of gear built to fit the person using it. This repository started as `experiments` (inspired by [bigwhite/experiments](https://github.com/bigwhite/experiments)), briefly became `workflows`, and settled on **`rig`** to reflect what it actually is: an evolving personal workbench of sharp, reusable tools.
 
 ## Repo SOP
 

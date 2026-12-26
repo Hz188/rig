@@ -13,14 +13,14 @@
       }
     ]
   },
-  "experiments-leak-guard": {
+  "rig-leak-guard": {
     "PreToolUse": [
       {
         "matcher": "run_command",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ~/.gemini/config/hooks/experiments_leak_guard.py",
+            "command": "python3 ~/.gemini/config/hooks/rig_leak_guard.py",
             "timeout": 15
           }
         ]
