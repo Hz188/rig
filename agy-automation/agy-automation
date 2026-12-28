@@ -24,9 +24,11 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 DEFAULT_CONFIG_PATH = Path.home() / ".gemini" / "config" / "agy-automation.json"
+DEFAULT_STATE_PATH = Path.home() / ".gemini" / "config" / "agy-automation-state.json"
 DEFAULT_SIDECARS_DIR = Path.home() / ".gemini" / "config" / "sidecars"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 DEFAULT_EVERY = "weekly"
+MAX_HISTORY_ITEMS = 10
 DAYS_RE = re.compile(r"^([1-9][0-9]*)d$")
 
 INDEX_RE = re.compile(r"^[#@]?([0-9]+)$")
@@ -105,6 +107,15 @@ def get_config_path(override: str | None = None) -> Path:
     return DEFAULT_CONFIG_PATH
 
 
+def get_state_path(override: str | None = None) -> Path:
+    if override:
+        return Path(override).expanduser()
+    env_path = os.environ.get("AGY_AUTOMATION_STATE")
+    if env_path:
+        return Path(env_path).expanduser()
+    return DEFAULT_STATE_PATH
+
+
 def get_sidecars_dir(override: str | None = None) -> Path:
     if override:
         return Path(override).expanduser()
@@ -149,6 +160,57 @@ def save_config(path: Path, data: dict[str, Any]) -> None:
         json.dump(data, f, ensure_ascii=False, indent=2)
         f.write("\n")
     tmp.replace(path)
+
+
+def record_run_state(
+    state_path: Path,
+    task_id: str,
+    run_at: str,
+    action: str,
+    reason: str,
+    conversation_id: str,
+    conversation_title: str | None,
+    conversation_archived: bool,
+    create_date: str,
+    age_days: int,
+    every: str,
+) -> None:
+    if state_path.exists():
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict):
+                state = {}
+        except Exception:
+            state = {}
+    else:
+        state = {}
+    tasks = state.setdefault("tasks", {})
+    prev = tasks.get(task_id) if isinstance(tasks.get(task_id), dict) else {}
+    history = prev.get("history") if isinstance(prev.get("history"), list) else []
+    entry = {
+        "run_at": run_at,
+        "action": action,
+        "reason": reason,
+        "conversation_id": conversation_id,
+        "title": conversation_title,
+        "archived": conversation_archived,
+        "age_days": age_days,
+        "every": every,
+    }
+    history = [entry] + history[: MAX_HISTORY_ITEMS - 1]
+    tasks[task_id] = {
+        "last_run_at": run_at,
+        "last_action": action,
+        "last_reason": reason,
+        "conversation_id": conversation_id,
+        "conversation_title": conversation_title,
+        "conversation_archived": conversation_archived,
+        "create_date": create_date,
+        "age_days": age_days,
+        "every": every,
+        "history": history,
+    }
+    save_config(state_path, state)
 
 
 def call_ls_rpc(
@@ -530,15 +592,33 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
         update_annotations["archived"] = True
 
     action = "archived" if update_annotations.get("archived") else ("titled" if needs_title else "kept")
+    final_archived = bool(already_archived or update_annotations.get("archived"))
+    final_title = desired_title if needs_title else (current_title or None)
+
     if args.dry_run:
         action = f"dry_run:{action}"
-    elif update_annotations:
-        call_conversation_service(
-            "UpdateConversation",
-            {"conversationId": conv_id, "annotations": update_annotations},
-            ls_addr,
-            csrf,
-        )
+    else:
+        if update_annotations:
+            call_conversation_service(
+                "UpdateConversation",
+                {"conversationId": conv_id, "annotations": update_annotations},
+                ls_addr,
+                csrf,
+            )
+        if task_id:
+            record_run_state(
+                state_path=get_state_path(args.state),
+                task_id=task_id,
+                run_at=now_dt.isoformat(timespec="seconds"),
+                action=action,
+                reason=reason,
+                conversation_id=conv_id,
+                conversation_title=final_title,
+                conversation_archived=final_archived,
+                create_date=create_date.isoformat(),
+                age_days=(today - create_date).days,
+                every=every,
+            )
 
     result = {
         "action": action,
@@ -552,8 +632,9 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
         "age_days": (today - create_date).days,
         "run_interval_days": run_interval_days,
         "should_archive": should_archive,
+        "archived": final_archived,
         "reason": reason,
-        "title": desired_title if needs_title else (current_title or None),
+        "title": final_title,
     }
 
     if args.json:
@@ -670,6 +751,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="CLI toolkit for Antigravity scheduled automations (inspection & conversation rotation).",
     )
     parser.add_argument("--config", help=f"Path to rotation config JSON (default: {DEFAULT_CONFIG_PATH})")
+    parser.add_argument("--state", help=f"Path to run-state ledger JSON (default: {DEFAULT_STATE_PATH})")
     parser.add_argument("--sidecars-dir", help=f"Override sidecars directory (default: {DEFAULT_SIDECARS_DIR})")
     sub = parser.add_subparsers(dest="command", required=True)
 

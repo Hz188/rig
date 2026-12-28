@@ -9,6 +9,7 @@ rotation policies in `~/.gemini/config/agy-automation.json`.
 
 from __future__ import annotations
 
+import calendar
 import datetime
 import json
 import os
@@ -20,10 +21,12 @@ from zoneinfo import ZoneInfo
 
 APP_URI = "ui://agy-automation/app.html"
 SERVER_NAME = "agy-automation"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 
 DEFAULT_CONFIG_PATH = Path.home() / ".gemini" / "config" / "agy-automation.json"
+DEFAULT_STATE_PATH = Path.home() / ".gemini" / "config" / "agy-automation-state.json"
 DEFAULT_SIDECARS_DIR = Path.home() / ".gemini" / "config" / "sidecars"
+DEFAULT_CLI_PATH = Path.home() / ".local" / "bin" / "agy-automation"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 DEFAULT_EVERY = "weekly"
 DAYS_RE = re.compile(r"^([1-9][0-9]*)d$")
@@ -46,6 +49,89 @@ WEEKDAY_CN = {
 def get_config_path() -> Path:
     env_path = os.environ.get("AGY_AUTOMATION_CONFIG")
     return Path(env_path).expanduser() if env_path else DEFAULT_CONFIG_PATH
+
+
+def get_state_path() -> Path:
+    env_path = os.environ.get("AGY_AUTOMATION_STATE")
+    return Path(env_path).expanduser() if env_path else DEFAULT_STATE_PATH
+
+
+def load_run_state() -> Dict[str, Any]:
+    path = get_state_path()
+    if not path.exists():
+        return {"tasks": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {"tasks": {}}
+    except Exception:
+        return {"tasks": {}}
+
+
+def compute_cycle_progress(
+    every: str,
+    today: datetime.date,
+    task_state: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    if not task_state:
+        return None
+    if task_state.get("conversation_archived"):
+        return {
+            "percent": 100,
+            "archived": True,
+            "label": "已归档 · 下次定时触发将自动开启新周期会话",
+        }
+    create_raw = task_state.get("create_date")
+    if not create_raw:
+        return None
+    try:
+        create_date = datetime.date.fromisoformat(str(create_raw))
+    except Exception:
+        return None
+
+    age_days = max(0, (today - create_date).days)
+    norm = every.strip().lower()
+    if norm == "off":
+        return {
+            "percent": None,
+            "archived": False,
+            "label": f"已暂停自动归档 · 当前会话已复用 {age_days + 1} 天",
+        }
+    if norm == "weekly":
+        create_iso = create_date.isocalendar()[:2]
+        today_iso = today.isocalendar()[:2]
+        if create_iso != today_iso:
+            return {"percent": 100, "archived": False, "label": "已跨周 · 下次运行将自动归档"}
+        cur = today.isoweekday()
+        rem = 7 - cur
+        pct = int(round(cur / 7 * 100))
+        tail = "今天跑完后归档" if rem == 0 else f"距周日归档剩 {rem} 天"
+        return {"percent": pct, "archived": False, "label": f"本周第 {cur}/7 天 · {tail}"}
+    if norm == "monthly":
+        if (create_date.year, create_date.month) != (today.year, today.month):
+            return {"percent": 100, "archived": False, "label": "已跨月 · 下次运行将自动归档"}
+        total = calendar.monthrange(today.year, today.month)[1]
+        cur = today.day
+        rem = total - cur
+        pct = int(round(cur / total * 100))
+        tail = "月末跑完后归档" if rem == 0 else f"距月末剩 {rem} 天"
+        return {"percent": pct, "archived": False, "label": f"本月第 {cur}/{total} 天 · {tail}"}
+    m = DAYS_RE.match(norm)
+    if m:
+        n_days = int(m.group(1))
+        cur = min(n_days, age_days + 1)
+        rem = max(0, n_days - 1 - age_days)
+        pct = min(100, int(round(cur / n_days * 100)))
+        tail = "本次跑完后归档" if rem == 0 else f"距归档剩 {rem} 天"
+        return {"percent": pct, "archived": False, "label": f"第 {cur}/{n_days} 天 · {tail}"}
+    return None
+
+
+def extract_prompt_text(s_args: List[Any]) -> str:
+    if "--" in s_args:
+        idx = s_args.index("--")
+        if idx + 1 < len(s_args):
+            return str(s_args[idx + 1])
+    return ""
 
 
 def get_sidecars_dir() -> Path:
@@ -154,6 +240,7 @@ def format_cron_human(schedule: str) -> str:
 
 def build_state() -> Dict[str, Any]:
     cfg = load_config()
+    run_state_all = load_run_state().get("tasks", {})
     cfg_path = get_config_path()
     sidecars_dir = get_sidecars_dir()
     rot_tasks: Dict[str, Any] = cfg.get("tasks", {})
@@ -181,6 +268,10 @@ def build_state() -> Dict[str, Any]:
                     "reuse_conversation": False,
                     "has_sidecar": True,
                     "has_cli_grant": False,
+                    "sidecar_path": str(sc_file),
+                    "sidecar_uri": sc_file.as_uri(),
+                    "access_grants": [],
+                    "prompt_preview": "",
                 }
                 continue
             if raw.get("builtin") != "schedule":
@@ -188,8 +279,10 @@ def build_state() -> Dict[str, Any]:
             s_args = raw.get("args") or []
             schedule = s_args[0] if s_args else "-"
             reuse = "--reuse-conversation" in s_args
-            grants = (raw.get("agent_permissions") or {}).get("access_grants") or []
-            has_cli_grant = any("agy-automation" in str(g) for g in grants)
+            grants = [str(g) for g in ((raw.get("agent_permissions") or {}).get("access_grants") or [])]
+            has_cli_grant = any("agy-automation" in g for g in grants)
+            prompt_full = extract_prompt_text(s_args)
+            prompt_preview = prompt_full[:650] + ("…" if len(prompt_full) > 650 else "")
             sidecar_map[sid] = {
                 "id": sid,
                 "display_name": raw.get("display_name") or sid,
@@ -199,6 +292,10 @@ def build_state() -> Dict[str, Any]:
                 "reuse_conversation": reuse,
                 "has_sidecar": True,
                 "has_cli_grant": has_cli_grant,
+                "sidecar_path": str(sc_file),
+                "sidecar_uri": sc_file.as_uri(),
+                "access_grants": grants,
+                "prompt_preview": prompt_preview,
             }
 
     all_ids = sorted(set(sidecar_map.keys()) | set(rot_tasks.keys()))
@@ -215,6 +312,10 @@ def build_state() -> Dict[str, Any]:
                 "reuse_conversation": False,
                 "has_sidecar": False,
                 "has_cli_grant": False,
+                "sidecar_path": "",
+                "sidecar_uri": "",
+                "access_grants": [],
+                "prompt_preview": "",
             },
         )
         rot = rot_tasks.get(tid)
@@ -234,6 +335,9 @@ def build_state() -> Dict[str, Any]:
         except Exception:
             preview = ""
 
+        t_state = run_state_all.get(tid) if isinstance(run_state_all.get(tid), dict) else None
+        progress = compute_cycle_progress(every, task_today, t_state)
+
         items.append(
             {
                 "index": idx,
@@ -245,11 +349,15 @@ def build_state() -> Dict[str, Any]:
                 "run_interval_days": run_interval_days,
                 "timezone": task_tz,
                 "title_preview": preview,
+                "state": t_state,
+                "progress": progress,
             }
         )
 
     return {
         "config_path": str(cfg_path),
+        "state_path": str(get_state_path()),
+        "cli_path": str(DEFAULT_CLI_PATH),
         "sidecars_dir": str(sidecars_dir),
         "timezone": global_tz,
         "default_every": default_every,
