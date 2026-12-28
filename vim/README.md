@@ -22,7 +22,7 @@
 | Normal | `<C-h/j/k/l>` | 窗口间直接切换 |
 | Normal | `<leader>w` / `<leader>q` | 快速保存 / 退出 |
 | Normal | `<leader>z` | 临时开关自动折行（`wrap`） |
-| Normal | `<leader><leader>`（双击空格） | 切回上一个文件 / 在最近两个文件间来回切换（如 `gf` 后跳回） |
+| Normal | `<leader>b` | 切回上一个文件 / 在最近两个文件间来回切换（如 `gf` 后跳回） |
 | Normal | `<leader>f` | 在新 Tab 中打开光标下的文件（`<C-w>gF`，自动支持 `file:line`） |
 | Normal | `<leader>v` / `<leader>s` | 左右竖向分屏 / 上下横向分屏 |
 

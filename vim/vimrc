@@ -132,7 +132,7 @@ nnoremap <C-l> <C-w>l
 nnoremap <leader>w :w<CR>
 nnoremap <leader>q :q<CR>
 nnoremap <leader>z :set wrap!<CR>
-nnoremap <silent> <leader><leader> :silent! b#<CR>
+nnoremap <silent> <leader>b :silent! b#<CR>
 nnoremap <leader>f <C-w>gF
 nnoremap <leader>v :vsplit<CR>
 nnoremap <leader>s :split<CR>
