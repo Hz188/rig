@@ -1,0 +1,19 @@
+{
+  "timezone": "Asia/Shanghai",
+  "default_every": "weekly",
+  "tasks": {
+    "daily-digest": {
+      "every": "weekly",
+      "title_prefix": "Daily Digest"
+    },
+    "daily-radar": {
+      "every": "10d",
+      "title_prefix": "Daily Radar"
+    },
+    "weekly-review": {
+      "every": "monthly",
+      "run_interval_days": 7,
+      "title_prefix": "Weekly Review"
+    }
+  }
+}

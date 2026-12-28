@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""agy-conv-rotate: Generic conversation rotation CLI for Antigravity scheduled automations.
+
+Works with `--reuse-conversation` sidecars by archiving the active conversation via the
+local Antigravity ConversationService API when a configured period completes (`weekly`,
+`monthly`, `<N>d`, or `off`). On the next scheduled run, Antigravity automatically starts
+a fresh conversation for the new period.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+DEFAULT_CONFIG_PATH = Path.home() / ".gemini" / "config" / "conv-rotate.json"
+DEFAULT_TIMEZONE = "Asia/Shanghai"
+DEFAULT_EVERY = "weekly"
+DAYS_RE = re.compile(r"^([1-9][0-9]*)d$")
+
+
+def get_config_path(override: str | None = None) -> Path:
+    if override:
+        return Path(override).expanduser()
+    env_path = os.environ.get("AGY_CONV_ROTATE_CONFIG")
+    if env_path:
+        return Path(env_path).expanduser()
+    return DEFAULT_CONFIG_PATH
+
+
+def validate_every(spec: str) -> str:
+    norm = spec.strip().lower()
+    if norm in ("weekly", "monthly", "off", "never"):
+        return "off" if norm == "never" else norm
+    if DAYS_RE.match(norm):
+        return norm
+    raise ValueError(
+        f"Invalid cadence {spec!r}. Expected 'weekly', 'monthly', 'off', or '<N>d' (e.g. '7d', '10d', '14d')."
+    )
+
+
+def load_config(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {
+            "timezone": DEFAULT_TIMEZONE,
+            "default_every": DEFAULT_EVERY,
+            "tasks": {},
+        }
+    with path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"Config at {path} must be a JSON object.")
+    data.setdefault("timezone", DEFAULT_TIMEZONE)
+    data.setdefault("default_every", DEFAULT_EVERY)
+    data.setdefault("tasks", {})
+    return data
+
+
+def save_config(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    tmp.replace(path)
+
+
+def call_conversation_service(
+    method: str,
+    payload: dict[str, Any],
+    ls_addr: str,
+    csrf_token: str,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    url = f"http://{ls_addr}/product.v1.ConversationService/{method}"
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf_token,
+        },
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")
+        raise RuntimeError(f"ConversationService/{method} HTTP {e.code}: {detail}") from e
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"ConversationService/{method} connection failed: {e}") from e
+
+
+def evaluate_rotation(
+    every: str,
+    create_date: datetime.date,
+    today: datetime.date,
+    run_interval_days: int = 1,
+) -> tuple[bool, str]:
+    """Return (should_archive, reason)."""
+    norm = validate_every(every)
+    if norm == "off":
+        return False, "rotation_off"
+
+    age_days = (today - create_date).days
+    step = max(1, int(run_interval_days))
+
+    if norm == "weekly":
+        create_iso = create_date.isocalendar()[:2]
+        today_iso = today.isocalendar()[:2]
+        if create_iso != today_iso:
+            return True, f"crossed_iso_week:{create_iso[0]}-W{create_iso[1]:02d}->{today_iso[0]}-W{today_iso[1]:02d}"
+        next_run = today + datetime.timedelta(days=step)
+        if next_run.isocalendar()[:2] != today_iso:
+            return True, f"end_of_iso_week:{today_iso[0]}-W{today_iso[1]:02d}"
+        return False, f"same_iso_week:{today_iso[0]}-W{today_iso[1]:02d}"
+
+    if norm == "monthly":
+        create_ym = (create_date.year, create_date.month)
+        today_ym = (today.year, today.month)
+        if create_ym != today_ym:
+            return True, f"crossed_month:{create_ym[0]}-{create_ym[1]:02d}->{today_ym[0]}-{today_ym[1]:02d}"
+        next_run = today + datetime.timedelta(days=step)
+        if (next_run.year, next_run.month) != today_ym:
+            return True, f"end_of_month:{today_ym[0]}-{today_ym[1]:02d}"
+        return False, f"same_month:{today_ym[0]}-{today_ym[1]:02d}"
+
+    m = DAYS_RE.match(norm)
+    assert m is not None
+    n_days = int(m.group(1))
+    if n_days == 1:
+        return True, "every_1d"
+    # Archive on the Nth day (age_days == N-1) or when next run would exceed the N-day window.
+    if age_days + step >= n_days:
+        return True, f"reached_{n_days}d:age={age_days}d,step={step}d"
+    return False, f"within_{n_days}d:age={age_days}d"
+
+
+def format_period_title(
+    title_prefix: str,
+    every: str,
+    create_date: datetime.date,
+) -> str:
+    norm = validate_every(every)
+    if norm == "weekly":
+        iso = create_date.isocalendar()
+        return f"{title_prefix} · {iso.year}-W{iso.week:02d}"
+    if norm == "monthly":
+        return f"{title_prefix} · {create_date.year}-{create_date.month:02d}"
+    if DAYS_RE.match(norm):
+        return f"{title_prefix} · {create_date.isoformat()} ({norm})"
+    return f"{title_prefix} · {create_date.isoformat()}"
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    cfg_path = get_config_path(args.config)
+    cfg = load_config(cfg_path)
+    task_cfg: dict[str, Any] = {}
+    if args.task:
+        task_cfg = cfg.get("tasks", {}).get(args.task, {})
+        if not isinstance(task_cfg, dict):
+            task_cfg = {}
+
+    tz_name = args.tz or task_cfg.get("timezone") or cfg.get("timezone") or DEFAULT_TIMEZONE
+    every = validate_every(args.every or task_cfg.get("every") or cfg.get("default_every") or DEFAULT_EVERY)
+    run_interval_days = int(args.run_interval_days or task_cfg.get("run_interval_days") or 1)
+    title_prefix = "" if args.no_title else (args.title_prefix if args.title_prefix is not None else task_cfg.get("title_prefix", ""))
+
+    conv_id = args.conversation_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
+    ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "localhost:5387"
+
+    if not conv_id or not csrf:
+        result = {
+            "status": "skipped",
+            "reason": "missing_env",
+            "detail": "ANTIGRAVITY_CONVERSATION_ID or ANTIGRAVITY_CSRF_TOKEN not set",
+            "task": args.task,
+            "every": every,
+        }
+        print(json.dumps(result, ensure_ascii=False) if args.json else f"agy-conv-rotate skipped: {result['detail']}.")
+        return 0
+
+    tz = ZoneInfo(tz_name)
+    now_dt = datetime.datetime.now(tz)
+    today = now_dt.date()
+
+    conv = call_conversation_service("GetConversation", {"conversationId": conv_id}, ls_addr, csrf)
+    annotations = conv.get("annotations") or {}
+    metadata = conv.get("metadata") or {}
+    already_archived = bool(annotations.get("archived"))
+
+    create_raw = metadata.get("createTime", "")
+    if create_raw:
+        create_dt = datetime.datetime.fromisoformat(create_raw.replace("Z", "+00:00")).astimezone(tz)
+        create_date = create_dt.date()
+    else:
+        create_date = today
+
+    if args.force:
+        should_archive, reason = True, "forced"
+    elif already_archived:
+        should_archive, reason = False, "already_archived"
+    else:
+        should_archive, reason = evaluate_rotation(every, create_date, today, run_interval_days)
+
+    desired_title = format_period_title(title_prefix, every, create_date) if title_prefix else None
+    current_title = annotations.get("title") or ""
+    needs_title = bool(desired_title and current_title != desired_title)
+
+    update_annotations: dict[str, Any] = {}
+    if needs_title:
+        update_annotations["title"] = desired_title
+    if should_archive and not already_archived:
+        update_annotations["archived"] = True
+
+    action = "archived" if update_annotations.get("archived") else ("titled" if needs_title else "kept")
+    if args.dry_run:
+        action = f"dry_run:{action}"
+    elif update_annotations:
+        call_conversation_service(
+            "UpdateConversation",
+            {"conversationId": conv_id, "annotations": update_annotations},
+            ls_addr,
+            csrf,
+        )
+
+    result = {
+        "action": action,
+        "task": args.task,
+        "conversation_id": conv_id,
+        "every": every,
+        "timezone": tz_name,
+        "create_date": create_date.isoformat(),
+        "today": today.isoformat(),
+        "age_days": (today - create_date).days,
+        "run_interval_days": run_interval_days,
+        "should_archive": should_archive,
+        "reason": reason,
+        "title": desired_title if needs_title else (current_title or None),
+    }
+
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        task_label = f"task={args.task} " if args.task else ""
+        print(
+            f"agy-conv-rotate [{action}] {task_label}every={every} "
+            f"age={(today - create_date).days}d reason={reason}"
+            + (f" title={desired_title!r}" if needs_title else "")
+        )
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    cfg_path = get_config_path(args.config)
+    cfg = load_config(cfg_path)
+    if args.json:
+        print(json.dumps({"config_path": str(cfg_path), "exists": cfg_path.exists(), **cfg}, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"Config: {cfg_path} ({'found' if cfg_path.exists() else 'default/not created yet'})")
+    print(f"Timezone: {cfg.get('timezone')} | Default cadence: {cfg.get('default_every')}")
+    tasks = cfg.get("tasks", {})
+    if not tasks:
+        print("Tasks: (none configured)")
+        return 0
+    print("Tasks:")
+    for name, item in sorted(tasks.items()):
+        every = item.get("every", cfg.get("default_every"))
+        step = item.get("run_interval_days", 1)
+        prefix = item.get("title_prefix", "")
+        tz = item.get("timezone", cfg.get("timezone"))
+        extra = []
+        if step != 1:
+            extra.append(f"interval={step}d")
+        if prefix:
+            extra.append(f"title={prefix!r}")
+        if tz != cfg.get("timezone"):
+            extra.append(f"tz={tz}")
+        suffix = f" ({', '.join(extra)})" if extra else ""
+        print(f"  - {name}: {every}{suffix}")
+    return 0
+
+
+def cmd_set(args: argparse.Namespace) -> int:
+    cfg_path = get_config_path(args.config)
+    cfg = load_config(cfg_path)
+    norm_every = validate_every(args.every)
+    tasks = cfg.setdefault("tasks", {})
+    entry = dict(tasks.get(args.task, {}))
+    entry["every"] = norm_every
+    if args.title_prefix is not None:
+        if args.title_prefix == "":
+            entry.pop("title_prefix", None)
+        else:
+            entry["title_prefix"] = args.title_prefix
+    if args.run_interval_days is not None:
+        if args.run_interval_days < 1:
+            raise ValueError("--run-interval-days must be >= 1")
+        if args.run_interval_days == 1:
+            entry.pop("run_interval_days", None)
+        else:
+            entry["run_interval_days"] = args.run_interval_days
+    if args.tz is not None:
+        ZoneInfo(args.tz)
+        entry["timezone"] = args.tz
+    tasks[args.task] = entry
+    save_config(cfg_path, cfg)
+    print(f"Updated {args.task} -> {json.dumps(entry, ensure_ascii=False)} in {cfg_path}")
+    return 0
+
+
+def cmd_remove(args: argparse.Namespace) -> int:
+    cfg_path = get_config_path(args.config)
+    cfg = load_config(cfg_path)
+    tasks = cfg.get("tasks", {})
+    if args.task not in tasks:
+        print(f"Task {args.task!r} not found in {cfg_path}", file=sys.stderr)
+        return 1
+    del tasks[args.task]
+    save_config(cfg_path, cfg)
+    print(f"Removed {args.task!r} from {cfg_path}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="agy-conv-rotate",
+        description="Rotate reused Antigravity scheduled-automation conversations on a configurable cadence.",
+    )
+    parser.add_argument("--config", help=f"Path to config JSON (default: {DEFAULT_CONFIG_PATH})")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_run = sub.add_parser("run", help="Evaluate and optionally archive the current conversation.")
+    p_run.add_argument("--task", help="Task ID in conv-rotate.json (e.g. daily-infra-radar)")
+    p_run.add_argument("--every", help="Override cadence: weekly | monthly | <N>d | off")
+    p_run.add_argument("--tz", help="Override IANA timezone (e.g. Asia/Shanghai)")
+    p_run.add_argument("--run-interval-days", type=int, help="Days between scheduled runs (default: 1; use 7 for weekly tasks)")
+    p_run.add_argument("--title-prefix", help="Auto-set period title with this prefix (pass '' to skip)")
+    p_run.add_argument("--no-title", action="store_true", help="Do not modify conversation title")
+    p_run.add_argument("--conversation-id", help="Override ANTIGRAVITY_CONVERSATION_ID")
+    p_run.add_argument("--dry-run", action="store_true", help="Evaluate without calling UpdateConversation")
+    p_run.add_argument("--force", action="store_true", help="Archive immediately regardless of cadence")
+    p_run.add_argument("--json", action="store_true", help="Print machine-readable JSON output")
+    p_run.set_defaults(func=cmd_run)
+
+    p_status = sub.add_parser("status", help="Show configured rotation policies.")
+    p_status.add_argument("--json", action="store_true", help="Print JSON output")
+    p_status.set_defaults(func=cmd_status)
+
+    p_set = sub.add_parser("set", help="Set or update a task's rotation cadence.")
+    p_set.add_argument("task", help="Task ID (e.g. daily-infra-radar)")
+    p_set.add_argument("every", help="Cadence: weekly | monthly | <N>d (e.g. 10d) | off")
+    p_set.add_argument("--title-prefix", help="Optional auto-title prefix (empty string clears it)")
+    p_set.add_argument("--run-interval-days", type=int, help="Days between runs (e.g. 7 for weekly jobs)")
+    p_set.add_argument("--tz", help="Optional per-task IANA timezone")
+    p_set.set_defaults(func=cmd_set)
+
+    p_rm = sub.add_parser("remove", help="Remove a task from config.")
+    p_rm.add_argument("task", help="Task ID to remove")
+    p_rm.set_defaults(func=cmd_remove)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except Exception as exc:
+        print(f"agy-conv-rotate error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

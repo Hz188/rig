@@ -6,6 +6,13 @@ My personal dev rig — tooling, configs, hooks, and small utilities crafted to 
 
 A *rig* is a tuned set of gear built to fit the person using it. This repository started as `experiments` (inspired by [bigwhite/experiments](https://github.com/bigwhite/experiments)), briefly became `workflows`, and settled on **`rig`** to reflect what it actually is: an evolving personal workbench of sharp, reusable tools.
 
+## Repository Layout
+
+- **`config/<app>/`** — Sanitized configurations, themes, keymaps, and lifecycle hooks for existing tools (`nvim`, `starship`, `herdr`, `hammerspoon`, `antigravity`, `heptabase-bridge`).
+- **`tools/<tool-name>/`** — Self-contained mini utilities and productivity CLIs developed here (each directory includes its own `README.md`, source, and sanitized example config, ready to symlink/install into `~/.local/bin/`).
+
+See [AGENTS.md](AGENTS.md) for contribution and hygiene rules followed by coding agents.
+
 ## Repo SOP
 
 format commit message
