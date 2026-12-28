@@ -173,27 +173,6 @@ function actionLabel(action?: string): string {
   }
 }
 
-function canSendMessage(): boolean {
-  const caps = app.getHostCapabilities() as Record<string, unknown> | undefined;
-  return Boolean(caps && caps.message);
-}
-
-async function sendActionMessage(text: string, toastMsg: string) {
-  if (!canSendMessage()) {
-    showToast('当前视图不支持发送对话指令，请在右侧辅助栏中使用', true);
-    return;
-  }
-  try {
-    await app.sendMessage({
-      role: 'user',
-      content: [{ type: 'text', text }],
-    });
-    showToast(toastMsg);
-  } catch (err) {
-    showToast(`发送指令失败: ${String(err)}`, true);
-  }
-}
-
 async function openSidecarFile(uri: string) {
   if (!uri) {
     showToast('未找到对应的 sidecar.json 路径', true);
@@ -299,7 +278,6 @@ async function reloadState(quiet = false) {
 
 function render(state: AppState) {
   currentState = state;
-  const msgCapable = canSendMessage();
   cfgPathEl.textContent = state.config_path;
   subtitleEl.innerHTML = `
     <span>时区 <strong class="mono">${state.timezone}</strong></span>
@@ -630,7 +608,7 @@ function render(state: AppState) {
     previewBar.appendChild(statusTag);
     controls.appendChild(previewBar);
 
-    // Action bar (Drawer toggle + Open sidecar.json + Logs + Archive Now)
+    // Action bar (Drawer toggle + Open sidecar.json — 100% direct local calls, zero chat messages)
     const actionBar = document.createElement('div');
     actionBar.className = 'action-bar';
 
@@ -668,57 +646,7 @@ function render(state: AppState) {
       leftActions.appendChild(openFileBtn);
     }
 
-    const rightActions = document.createElement('div');
-    rightActions.className = 'action-group';
-
-    if (msgCapable) {
-      const logsBtn = document.createElement('button');
-      logsBtn.type = 'button';
-      logsBtn.className = 'btn btn-sm';
-      logsBtn.textContent = '查调度日志';
-      logsBtn.onclick = () => {
-        const prompt = `请使用只读 RPC（GetSidecars、GetSidecarLogs、GetSidecarEvents）帮我查看自动化任务 \`${item.id}\`（${item.display_name}）的最新运行状态、下次计划触发时间（转成 Asia/Shanghai）和最近一次调度日志摘要。`;
-        void sendActionMessage(prompt, `已请求查询 ${item.id} 调度日志`);
-      };
-      rightActions.appendChild(logsBtn);
-
-      let armed = false;
-      let armTimer: number | null = null;
-      const archiveBtn = document.createElement('button');
-      archiveBtn.type = 'button';
-      archiveBtn.className = 'btn btn-sm';
-      archiveBtn.textContent = '立即归档';
-      archiveBtn.title = '归档该任务当前活跃会话，使下一次定时触发自动开启新周期会话';
-      archiveBtn.onclick = () => {
-        if (!armed) {
-          armed = true;
-          archiveBtn.textContent = '确认归档？';
-          archiveBtn.classList.add('btn-warn-confirm');
-          armTimer = window.setTimeout(() => {
-            armed = false;
-            archiveBtn.textContent = '立即归档';
-            archiveBtn.classList.remove('btn-warn-confirm');
-          }, 3000);
-          return;
-        }
-        if (armTimer !== null) window.clearTimeout(armTimer);
-        armed = false;
-        archiveBtn.textContent = '立即归档';
-        archiveBtn.classList.remove('btn-warn-confirm');
-
-        const knownCid = item.state?.conversation_id && !item.state.conversation_archived
-          ? item.state.conversation_id
-          : '';
-        const prompt = knownCid
-          ? `请立即归档自动化任务 \`${item.id}\` 的活跃会话 \`${knownCid}\`：运行 \`${state.cli_path} run --task ${item.id} --conversation-id ${knownCid} --force\`，执行后汇报结果（下次定时触发将自动开启新周期会话）。`
-          : `请帮我查出自动化任务 \`${item.id}\`（${item.display_name}）当前最新的未归档会话 ID（通过 ConversationService/ListConversations），然后运行 \`${state.cli_path} run --task ${item.id} --conversation-id <id> --force\` 立即归档它，并汇报结果。`;
-        void sendActionMessage(prompt, `已发送归档指令：${item.id}`);
-      };
-      rightActions.appendChild(archiveBtn);
-    }
-
     actionBar.appendChild(leftActions);
-    actionBar.appendChild(rightActions);
     controls.appendChild(actionBar);
 
     // Build drawer contents: recent history + permissions + prompt preview
