@@ -68,10 +68,12 @@ agy-automation remove 1
 ## 接入 Antigravity 定时自动化
 
 1. 在 `sidecar.json` 中保留 `"--reuse-conversation"`。
-2. 在 `agent_permissions.access_grants` 中仅放行这一条最小权限命令：
-   ```json
-   "command(/Users/<you>/.local/bin/agy-automation)"
-   ```
+2. 放行这一条最小权限终端命令（UI 与 JSON 二选一，两者读写同一份配置）：
+   - **UI 操作（推荐）**：打开该自动化详情 → **终端命令** → 点击**添加** → 选择**允许** → 填入 `/Users/<you>/.local/bin/agy-automation`。
+   - **或手改 `sidecar.json`**：在 `agent_permissions.access_grants` 中加入：
+     ```json
+     "command(/Users/<you>/.local/bin/agy-automation)"
+     ```
 3. 在自动化 Prompt 末尾加入一步（自动化脚本内建议使用完整 `<task-id>`，避免新增任务时编号顺移）：
    ```text
    执行 `/Users/<you>/.local/bin/agy-automation run --task <task-id>` 按配置周期维护会话标题并在周期结束时自动归档。
