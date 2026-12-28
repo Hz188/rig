@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Automations 轮换控制台</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg-1: var(--color-background-primary, #ffffff);
+      --bg-2: var(--color-background-secondary, #f7f8fa);
+      --bg-3: var(--color-background-tertiary, #eef0f4);
+      --fg-1: var(--color-text-primary, #171717);
+      --fg-2: var(--color-text-secondary, #52525b);
+      --fg-3: var(--color-text-tertiary, #71717a);
+      --border: var(--color-border-primary, rgba(128, 128, 128, 0.22));
+      --border-soft: var(--color-border-secondary, rgba(128, 128, 128, 0.14));
+      --accent: var(--color-ring-primary, #2563eb);
+      --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+      --success: var(--color-text-success, #15803d);
+      --success-bg: var(--color-background-success, rgba(22, 163, 74, 0.12));
+      --warn: var(--color-text-warning, #b45309);
+      --warn-bg: var(--color-background-warning, rgba(217, 119, 6, 0.12));
+      --danger: var(--color-text-danger, #dc2626);
+      --danger-bg: var(--color-background-danger, rgba(220, 38, 38, 0.10));
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --radius-sm: 7px;
+      --font-sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif);
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-1);
+      color: var(--fg-1);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 20px 22px 32px;
+    }
+
+    .header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .title-group h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .subtitle {
+      margin: 4px 0 0;
+      color: var(--fg-2);
+      font-size: 12.5px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .mono {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-2);
+      color: var(--fg-1);
+      border-radius: var(--radius-sm);
+      padding: 6px 12px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.14s, border-color 0.14s, opacity 0.14s;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--bg-3);
+    }
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      filter: brightness(1.06);
+      background: var(--accent);
+    }
+    .btn-ghost-danger {
+      background: transparent;
+      border-color: transparent;
+      color: var(--fg-3);
+      padding: 5px 8px;
+    }
+    .btn-ghost-danger:hover:not(:disabled) {
+      color: var(--danger);
+      background: var(--danger-bg);
+    }
+
+    .kpi-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .kpi {
+      background: var(--bg-2);
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+    }
+    .kpi-label {
+      font-size: 12px;
+      color: var(--fg-2);
+    }
+    .kpi-value {
+      font-size: 22px;
+      font-weight: 650;
+      margin-top: 2px;
+      letter-spacing: -0.02em;
+    }
+
+    .cards {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      transition: border-color 0.15s;
+    }
+    .card:hover {
+      border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+    }
+
+    .card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .card-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+    .idx-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: 6px;
+      background: var(--bg-3);
+      color: var(--fg-2);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .card-name {
+      font-size: 15px;
+      font-weight: 620;
+    }
+    .card-id {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--fg-3);
+      background: var(--bg-1);
+      border: 1px solid var(--border-soft);
+      padding: 1px 7px;
+      border-radius: 6px;
+    }
+
+    .badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border-soft);
+      background: var(--bg-1);
+      color: var(--fg-2);
+    }
+    .pill-ok {
+      background: var(--success-bg);
+      color: var(--success);
+      border-color: transparent;
+    }
+    .pill-warn {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-color: transparent;
+    }
+
+    .controls-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border-soft);
+    }
+
+    .control-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .control-label {
+      font-size: 12.5px;
+      color: var(--fg-2);
+      min-width: 72px;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 3px;
+      gap: 3px;
+      flex-wrap: wrap;
+    }
+    .seg-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--fg-2);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 5px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.14s, color 0.14s;
+    }
+    .seg-btn:hover {
+      color: var(--fg-1);
+      background: var(--bg-3);
+    }
+    .seg-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .custom-days {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .num-input, .text-input {
+      background: var(--bg-1);
+      color: var(--fg-1);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 5px 9px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.14s;
+    }
+    .num-input:focus, .text-input:focus {
+      border-color: var(--accent);
+    }
+    .num-input {
+      width: 68px;
+      text-align: center;
+      font-family: var(--font-mono);
+    }
+    .text-input {
+      flex: 1;
+      min-width: 200px;
+    }
+
+    .chip {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-1);
+      color: var(--fg-2);
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+      cursor: pointer;
+    }
+    .chip:hover, .chip.active {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      flex-wrap: wrap;
+    }
+
+    .preview-bar {
+      margin-top: 2px;
+      padding: 8px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-1);
+      border: 1px dashed var(--border);
+      font-size: 12.5px;
+      color: var(--fg-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .preview-text {
+      color: var(--fg-1);
+      font-weight: 550;
+    }
+
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      background: var(--fg-1);
+      color: var(--bg-1);
+      padding: 8px 14px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 500;
+      box-shadow: 0 6px 22px rgba(0, 0, 0, 0.18);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.18s, transform 0.18s;
+      z-index: 100;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .toast.error {
+      background: var(--danger);
+      color: #ffffff;
+    }
+
+    .empty {
+      text-align: center;
+      padding: 40px 18px;
+      color: var(--fg-2);
+      background: var(--bg-2);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius-lg);
+    }
+
+    .footer-note {
+      margin-top: 16px;
+      font-size: 12px;
+      color: var(--fg-3);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    @media (max-width: 600px) {
+      .shell { padding: 14px 12px 24px; }
+      .kpi-row { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <div class="header">
+      <div class="title-group">
+        <h1>
+          <span>Automations 轮换控制台</span>
+        </h1>
+        <div class="subtitle" id="subtitle">正在连接本地配置…</div>
+      </div>
+      <div>
+        <button class="btn" id="refreshBtn" type="button">刷新</button>
+      </div>
+    </div>
+
+    <div class="kpi-row" id="kpiRow"></div>
+    <div class="cards" id="cards"></div>
+
+    <div class="footer-note">
+      <span>修改即实时写入 <span class="mono" id="cfgPath">~/.gemini/config/agy-automation.json</span>，无需编辑 sidecar.json</span>
+      <span>启用 / 停用自动化开关请在原生 Automations 页操作</span>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <!-- INLINE_APP_JS -->
+</body>
+</html>

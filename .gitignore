@@ -11,3 +11,6 @@ out/
 *.iml
 cmake-build*/
 .vscode/
+node_modules/
+package-lock.json
+agy-automation/mcp-app/dist/

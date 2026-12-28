@@ -13,10 +13,20 @@
 agy-automation/
 ├── agy-automation               # Python 3 可执行 CLI（仅标准库，零外部依赖）
 ├── agy-automation.example.json  # 脱敏轮换配置模板
+├── mcp-app/                     # Antigravity MCP App 插件（左侧边栏 + 右侧辅助栏可视化面板）
+│   ├── plugin.json              # 插件清单
+│   ├── mcp_config.json          # MCP Server 注册配置
+│   ├── assets/logo.svg          # 侧边栏与插件图标
+│   ├── bin/mcp-server.py        # 零依赖 Python 3 stdio MCP Server
+│   ├── ui-src/                  # 前端源码（@modelcontextprotocol/ext-apps）
+│   ├── build.sh                 # 打包单文件 dist/app.html（供 MCP 资源加载）
+│   └── install.sh               # 自动打包并软链安装到 ~/.gemini/config/plugins/agy-automation/
 └── README.md
 ```
 
 ## 安装
+
+### 1. 安装 CLI
 
 ```bash
 chmod +x agy-automation
@@ -24,6 +34,15 @@ mkdir -p ~/.local/bin ~/.gemini/config
 ln -sf "$(pwd)/agy-automation" ~/.local/bin/agy-automation
 cp -n agy-automation.example.json ~/.gemini/config/agy-automation.json
 ```
+
+### 2. 安装 Antigravity 可视化 UI 插件（左侧边栏 + 辅助栏）
+
+```bash
+chmod +x mcp-app/install.sh mcp-app/build.sh mcp-app/bin/mcp-server.py
+bash mcp-app/install.sh
+```
+
+安装后 Antigravity 会自动发现 `agy-automation` 插件，在左侧边栏和右侧辅助栏 `+` 菜单中提供 **「Automations 轮换」** 可视化面板（和 CLI 共享同一份 `~/.gemini/config/agy-automation.json`，点击即实时写盘保存）。如需修改前端源码，编辑 `mcp-app/ui-src/` 后执行 `bash mcp-app/build.sh` 重新打包即可。
 
 ## 支持的轮换周期
 

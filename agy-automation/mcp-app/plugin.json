@@ -1,0 +1,12 @@
+{
+  "name": "agy-automation",
+  "displayName": "Automations 轮换控制台",
+  "description": "可视化管理 Antigravity 定时自动化（sidecars）的会话轮换周期与日期窗口标题。",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 Automations 轮换控制台面板",
+    "把每日 AI Infra 雷达的会话轮换周期改成 10 天",
+    "查看当前所有定时自动化任务和轮换策略"
+  ]
+}
