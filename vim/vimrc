@@ -128,8 +128,11 @@ nnoremap <C-j> <C-w>j
 nnoremap <C-k> <C-w>k
 nnoremap <C-l> <C-w>l
 
-" 高频小工具：保存、退出、开关自动折行、切回上一个文件
+" 高频小工具：保存、退出、开关自动折行、切回上一个文件、新 Tab 跳转与分屏
 nnoremap <leader>w :w<CR>
 nnoremap <leader>q :q<CR>
 nnoremap <leader>z :set wrap!<CR>
 nnoremap <silent> <leader><leader> :silent! b#<CR>
+nnoremap <leader>f <C-w>gF
+nnoremap <leader>v :vsplit<CR>
+nnoremap <leader>s :split<CR>
