@@ -2,10 +2,6 @@
 
 个人开发工作台仓库 —— 集中存放日常打磨的**环境配置、生命周期 Hook 与自研轻量效率工具**。
 
-## 为什么叫 `rig`？
-
-*Rig* 指一套按个人顺手习惯调校好的装备。这个仓库最初叫 `experiments`（受 [bigwhite/experiments](https://github.com/bigwhite/experiments) 启发），后来短暂叫过 `workflows`，最终定名 **`rig`**，回归它的本质：持续演进的个人趁手工具与配置集合。
-
 ## 目录结构（一阶可达，拒绝深嵌套）
 
 遵循**一阶可达性原则**，所有外部工具配置与自研小工具全部直接平铺在仓库根目录，零多余中间层（不套 `config/` 或 `tools/`）：
@@ -28,7 +24,3 @@
 
 - `[agy-automation] 支持按编号和唯一子串选择任务`
 - `[herdr] 优化远程文件树右键菜单`
-
-## 致谢
-
-灵感来自 [bigwhite/experiments](https://github.com/bigwhite/experiments)，感谢！
