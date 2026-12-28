@@ -5,7 +5,7 @@ A zero-dependency CLI toolkit for inspecting and managing Antigravity scheduled 
 ## Features
 
 1. **`agy-automation ls`** — List scheduled automations with their cron schedule, `--reuse-conversation` flag, configured rotation policy, and live enabled/running state (via local Language Server `GetSidecars` RPC when available).
-2. **`agy-automation rotate`** — Period-based conversation rotation & auto-titling for automations running with `--reuse-conversation`. Archives the active thread via `ConversationService/UpdateConversation` when a period finishes so the next scheduled run opens a fresh conversation automatically.
+2. **`agy-automation status / set / remove / run`** — Period-based conversation rotation & auto-titling for automations running with `--reuse-conversation`. Archives the active thread via `ConversationService/UpdateConversation` when a period finishes so the next scheduled run opens a fresh conversation automatically.
 
 ## Layout
 
@@ -46,20 +46,20 @@ agy-automation ls --json   # Machine-readable JSON
 
 ```bash
 # View configured rotation policies
-agy-automation rotate status
+agy-automation status
 
 # Change a task's cadence at any time (no sidecar.json edit needed)
-agy-automation rotate set daily-radar 10d --title-prefix "Daily Radar"
-agy-automation rotate set weekly-review monthly --run-interval-days 7
+agy-automation set daily-radar 10d --title-prefix "Daily Radar"
+agy-automation set weekly-review monthly --run-interval-days 7
 
 # Dry-run evaluation against the active conversation
-agy-automation rotate run --task daily-radar --dry-run --json
+agy-automation run --task daily-radar --dry-run --json
 
 # Force-archive the active conversation now so the next run opens a fresh one
-agy-automation rotate run --task daily-radar --force
+agy-automation run --task daily-radar --force
 
 # Remove a task from config
-agy-automation rotate remove daily-radar
+agy-automation remove daily-radar
 ```
 
 ## Wiring into an Antigravity Scheduled Automation
@@ -71,7 +71,7 @@ agy-automation rotate remove daily-radar
    ```
 3. Add a final step in the automation prompt:
    ```text
-   Run `/Users/<you>/.local/bin/agy-automation rotate run --task <task-id>` to apply period-based conversation rotation.
+   Run `/Users/<you>/.local/bin/agy-automation run --task <task-id>` to apply period-based conversation rotation.
    ```
 
 ## Environment Variables
