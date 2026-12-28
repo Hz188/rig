@@ -128,7 +128,8 @@ nnoremap <C-j> <C-w>j
 nnoremap <C-k> <C-w>k
 nnoremap <C-l> <C-w>l
 
-" 高频小工具：保存、退出、开关自动折行
+" 高频小工具：保存、退出、开关自动折行、切回上一个文件
 nnoremap <leader>w :w<CR>
 nnoremap <leader>q :q<CR>
 nnoremap <leader>z :set wrap!<CR>
+nnoremap <silent> <leader><leader> :silent! b#<CR>
