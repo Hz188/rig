@@ -242,6 +242,8 @@ export default class FilesRemote extends View {
     this.imgFullSize = false;
     this.panelWidth = 368;
     this.hoveredRow = null;
+    this.copiedPath = null;
+    this.copiedTimer = null;
     this.previewToken = 0;
     this.pickerOpen = false;
     this.pickerShowAll = false;
@@ -305,6 +307,7 @@ export default class FilesRemote extends View {
   close() {
     this.context?.watch?.pending?.cancel();
     this.searchTimer?.cancel();
+    this.copiedTimer?.cancel();
     this.code?.release();
     this.code = null;
     this.pathInput?.release();
@@ -756,6 +759,20 @@ export default class FilesRemote extends View {
     run("layout.show", { id: "panel" });
   }
 
+  copyPath(absPath, cx) {
+    if (!absPath) return;
+    const cleanAbs = absPath === "/" ? "/" : absPath.replace(/\/+$/, "");
+    cx.write_to_clipboard(cleanAbs);
+    this.copiedPath = cleanAbs;
+    this.copiedTimer?.cancel();
+    this.copiedTimer = cx.timer.after(1500, cx => {
+      this.copiedPath = null;
+      this.copiedTimer = null;
+      cx.notify();
+    });
+    cx.notify();
+  }
+
   insertPathToTerminal(absPath, isDir, cx) {
     if (!absPath) return;
     const f = focused();
@@ -805,8 +822,10 @@ export default class FilesRemote extends View {
       if (out.length >= TOTAL) break;
       const path = prefix ? `${prefix}/${entry.name}` : entry.name;
       const abs = under(this.root, path);
+      const cleanAbs = abs === "/" ? "/" : abs.replace(/\/+$/, "");
       const open = this.folders.has(path);
       const isHovered = this.hoveredRow === path;
+      const isCopied = this.copiedPath === cleanAbs;
       const mark = this.marks[abs];
       const repoMeta = entry.dir ? this.repoByPath.get(abs.replace(/\/+$/, "")) : null;
       const markColor = mark === "A" ? t.ansi2
@@ -838,6 +857,17 @@ export default class FilesRemote extends View {
               this.openTermPopup(abs, entry.name);
             })
             .child(">_")
+        ))
+        .when(isHovered || isCopied, el => el.child(
+          h_flex().id(`file-copy-${path}`).h(18).px(4).items_center().justify_center().rounded(4).bg(t.raised).flex_none().cursor_pointer()
+            .text_color(isCopied ? t.ansi2 : t.muted)
+            .hover(s => s.bg(t.selected).text_color(isCopied ? t.ansi2 : t.foreground))
+            .tooltip(isCopied ? "已复制路径" : "复制路径")
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.copyPath(abs, cx);
+            })
+            .child(svg(`mods/files-remote/${isCopied ? "check" : "copy"}.svg`).size(11.5))
         ))
         .when(isHovered, el => el.child(
           div().id(`file-insert-${path}`).px(5).py(0).rounded(4).bg(t.raised).text_size(11).font_medium().text_color(t.accent).flex_none().cursor_pointer()
@@ -993,6 +1023,17 @@ export default class FilesRemote extends View {
               div().text_size(10).text_color(t.dim).flex_none().child(`${this.discovered.length} repos`)
             ))
             .child(div().text_size(10).text_color(t.dim).flex_none().child(this.pickerOpen ? "▴" : "▾")))
+          .when(Boolean(this.root), e => {
+            const isRootCopied = this.copiedPath === (cleanRoot || "/");
+            return e.child(
+              h_flex().id("files-copy-root").h(22).px(5).items_center().justify_center().rounded(5).bg(t.raised).cursor_pointer().flex_none()
+                .text_color(isRootCopied ? t.ansi2 : t.muted)
+                .hover(s => s.bg(t.hover).text_color(isRootCopied ? t.ansi2 : t.foreground))
+                .tooltip(isRootCopied ? "已复制当前目录路径" : "复制当前目录路径")
+                .on_click((_e, cx) => this.copyPath(this.root, cx))
+                .child(svg(`mods/files-remote/${isRootCopied ? "check" : "copy"}.svg`).size(12))
+            );
+          })
           .when(Boolean(this.dirOverride), e => e.child(
             div().id("files-reset-root").px(6).py(1).rounded(4).bg(t.raised).cursor_pointer().text_size(10.5).text_color(t.muted).flex_none()
               .hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -1104,23 +1145,34 @@ export default class FilesRemote extends View {
           ))
       ))
       // File preview sub-bar (works for BOTH terminal-clicked linkFile and tree-clicked file)
-      .when(previewing && Boolean(currentFilePath), el => el.child(
-        h_flex().h(26).flex_none().px(10).gap(6).items_center().bg(t.surface).border_b(1).border_color(t.border)
-          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(currentFilePath))
-          .child(
-            div().id("files-insert-preview").px(6).py(1).rounded(4).cursor_pointer().text_size(11).text_color(t.accent).flex_none()
-              .hover(s => s.bg(t.hover))
-              .tooltip("插入当前文件路径到会话")
-              .on_click((_e, cx) => this.insertPathToTerminal(currentFilePath, false, cx))
-              .child("@ 插入")
-          )
-          .child(
-            div().id("files-open-dir").px(6).py(1).rounded(4).cursor_pointer().text_size(11).text_color(t.muted).flex_none()
-              .hover(s => s.bg(t.hover).text_color(t.foreground))
-              .on_click((_e, cx) => this.selectRoot(dirname(currentFilePath), activeMachine, cx))
-              .child("定位目录")
-          )
-      ))
+      .when(previewing && Boolean(currentFilePath), el => {
+        const isPreviewCopied = this.copiedPath === (currentFilePath === "/" ? "/" : currentFilePath.replace(/\/+$/, ""));
+        return el.child(
+          h_flex().h(26).flex_none().px(10).gap(6).items_center().bg(t.surface).border_b(1).border_color(t.border)
+            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(currentFilePath))
+            .child(
+              div().id("files-copy-preview").px(6).py(1).rounded(4).cursor_pointer().text_size(11).flex_none()
+                .text_color(isPreviewCopied ? t.ansi2 : t.muted)
+                .hover(s => s.bg(t.hover).text_color(isPreviewCopied ? t.ansi2 : t.foreground))
+                .tooltip(isPreviewCopied ? "已复制路径" : "复制当前文件完整路径")
+                .on_click((_e, cx) => this.copyPath(currentFilePath, cx))
+                .child(isPreviewCopied ? "✓ 已复制" : "复制路径")
+            )
+            .child(
+              div().id("files-insert-preview").px(6).py(1).rounded(4).cursor_pointer().text_size(11).text_color(t.accent).flex_none()
+                .hover(s => s.bg(t.hover))
+                .tooltip("插入当前文件路径到会话")
+                .on_click((_e, cx) => this.insertPathToTerminal(currentFilePath, false, cx))
+                .child("@ 插入")
+            )
+            .child(
+              div().id("files-open-dir").px(6).py(1).rounded(4).cursor_pointer().text_size(11).text_color(t.muted).flex_none()
+                .hover(s => s.bg(t.hover).text_color(t.foreground))
+                .on_click((_e, cx) => this.selectRoot(dirname(currentFilePath), activeMachine, cx))
+                .child("定位目录")
+            )
+        );
+      })
       .when(!previewing && Boolean(this.searchText.trim()), el => el.child(
         v_flex().id("files-search-results").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(2)
           .when(this.searching && !this.searchResults.length, e => e.child(
@@ -1131,9 +1183,11 @@ export default class FilesRemote extends View {
           ))
           .children(this.searchResults.map((item, idx) => {
             const abs = under(this.root, item.rel);
+            const cleanAbs = abs === "/" ? "/" : abs.replace(/\/+$/, "");
             const parentRel = item.rel.includes("/") ? item.rel.slice(0, item.rel.lastIndexOf("/")) : "";
             const rowKey = `srch:${item.rel}`;
             const isHovered = this.hoveredRow === rowKey;
+            const isCopied = this.copiedPath === cleanAbs;
             return h_flex().id(`fsrch-${idx}`).min_h(28).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().flex_none()
               .hover(s => s.bg(t.hover))
               .on_hover((on, cx) => {
@@ -1157,6 +1211,17 @@ export default class FilesRemote extends View {
                     this.openTermPopup(abs, item.name);
                   })
                   .child(">_")
+              ))
+              .when(isHovered || isCopied, e => e.child(
+                h_flex().id(`fsrch-copy-${idx}`).h(18).px(4).items_center().justify_center().rounded(4).bg(t.raised).flex_none().cursor_pointer()
+                  .text_color(isCopied ? t.ansi2 : t.muted)
+                  .hover(s => s.bg(t.selected).text_color(isCopied ? t.ansi2 : t.foreground))
+                  .tooltip(isCopied ? "已复制路径" : "复制路径")
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    this.copyPath(abs, cx);
+                  })
+                  .child(svg(`mods/files-remote/${isCopied ? "check" : "copy"}.svg`).size(11.5))
               ))
               .when(isHovered, e => e.child(
                 div().id(`fsrch-at-${idx}`).px(5).py(0).rounded(4).bg(t.raised).text_size(11).font_medium().text_color(t.accent).flex_none().cursor_pointer()
