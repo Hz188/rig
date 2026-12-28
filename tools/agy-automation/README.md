@@ -45,21 +45,22 @@ agy-automation ls --json   # Machine-readable JSON
 | `off` | Pause auto-archiving without editing any `sidecar.json` | `<Prefix> · 2026-12-28` |
 
 ```bash
-# View configured rotation policies
+# View configured rotation policies (with stable #0, #1, ... indices)
 agy-automation status
 
-# Change a task's cadence at any time (no sidecar.json edit needed)
-agy-automation set daily-radar 10d --title-prefix "Daily Radar"
+# Change a task's cadence using its index, unique substring, or full ID
+agy-automation set 1 10d                                 # by index from `ls` / `status`
+agy-automation set radar 10d --title-prefix "Daily Radar" # by unique substring
 agy-automation set weekly-review monthly --run-interval-days 7
 
 # Dry-run evaluation against the active conversation
-agy-automation run --task daily-radar --dry-run --json
+agy-automation run 1 --dry-run --json
 
 # Force-archive the active conversation now so the next run opens a fresh one
-agy-automation run --task daily-radar --force
+agy-automation run 1 --force
 
 # Remove a task from config
-agy-automation remove daily-radar
+agy-automation remove 1
 ```
 
 ## Wiring into an Antigravity Scheduled Automation

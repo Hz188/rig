@@ -29,6 +29,64 @@ DEFAULT_TIMEZONE = "Asia/Shanghai"
 DEFAULT_EVERY = "weekly"
 DAYS_RE = re.compile(r"^([1-9][0-9]*)d$")
 
+INDEX_RE = re.compile(r"^[#@]?([0-9]+)$")
+
+
+def list_known_task_ids(sidecars_dir: Path, cfg: dict[str, Any]) -> list[str]:
+    """Return deterministically sorted task IDs shared by ls/status/set/remove/run."""
+    ids: set[str] = set()
+    if sidecars_dir.exists():
+        for sidecar_file in sidecars_dir.glob("*/sidecar.json"):
+            try:
+                raw = json.loads(sidecar_file.read_text(encoding="utf-8"))
+                if raw.get("builtin") == "schedule":
+                    ids.add(sidecar_file.parent.name)
+            except Exception:
+                ids.add(sidecar_file.parent.name)
+    for tid in (cfg.get("tasks") or {}).keys():
+        ids.add(tid)
+    return sorted(ids)
+
+
+def resolve_task_selector(
+    selector: str,
+    sidecars_dir: Path,
+    cfg: dict[str, Any],
+    allow_new: bool = False,
+) -> tuple[str, int | None]:
+    """Resolve an index (`0`, `#0`, `@0`), exact ID, or unique substring to `(task_id, index)`."""
+    known = list_known_task_ids(sidecars_dir, cfg)
+    raw = selector.strip()
+
+    # 1. Exact ID match first (always wins even if someone names a task numerically)
+    if raw in known:
+        return raw, known.index(raw)
+
+    # 2. Numeric index match: 0, #0, @0
+    m = INDEX_RE.match(raw)
+    if m:
+        idx = int(m.group(1))
+        if 0 <= idx < len(known):
+            return known[idx], idx
+        avail = ", ".join(f"[{i}] {tid}" for i, tid in enumerate(known)) or "(none)"
+        raise ValueError(f"Index {idx} out of range (valid: {avail}).")
+
+    # 3. Case-insensitive unique substring match
+    low = raw.lower()
+    matches = [(i, tid) for i, tid in enumerate(known) if low in tid.lower()]
+    if len(matches) == 1:
+        idx, tid = matches[0]
+        return tid, idx
+    if len(matches) > 1:
+        opts = ", ".join(f"[{i}] {tid}" for i, tid in matches)
+        raise ValueError(f"Ambiguous task selector {selector!r}; matches: {opts}. Use an index or more specific name.")
+
+    if allow_new:
+        return raw, None
+    avail = ", ".join(f"[{i}] {tid}" for i, tid in enumerate(known)) or "(none)"
+    raise ValueError(f"Unknown task {selector!r}. Known tasks: {avail}.")
+
+
 STATUS_SHORT = {
     "SIDECAR_STATUS_RUNNING": "running",
     "SIDECAR_STATUS_STOPPED": "stopped",
@@ -253,6 +311,8 @@ def cmd_ls(args: argparse.Namespace) -> int:
     sidecars_dir = get_sidecars_dir(args.sidecars_dir)
     cfg = load_config(get_config_path(args.config))
     rot_tasks = cfg.get("tasks", {})
+    known_ids = list_known_task_ids(sidecars_dir, cfg)
+    idx_map = {tid: i for i, tid in enumerate(known_ids)}
 
     ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "localhost:5387"
     csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
@@ -269,6 +329,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
             except Exception as exc:
                 items.append(
                     {
+                        "index": idx_map.get(sid),
                         "id": sid,
                         "builtin": "invalid",
                         "display_name": f"(parse error: {exc})",
@@ -316,6 +377,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
 
             items.append(
                 {
+                    "index": idx_map.get(sid),
                     "id": sid,
                     "builtin": builtin or "command",
                     "display_name": raw.get("display_name") or sid,
@@ -339,6 +401,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
             raw_status = live.get("status", "")
             items.append(
                 {
+                    "index": idx_map.get(sid),
                     "id": sid,
                     "builtin": "plugin/builtin",
                     "display_name": sid,
@@ -374,10 +437,12 @@ def cmd_ls(args: argparse.Namespace) -> int:
 
     rows = []
     for it in items:
+        idx_str = "-" if it.get("index") is None else str(it["index"])
         en_str = "?" if it["enabled"] is None else ("on" if it["enabled"] else "off")
         reuse_str = "yes" if it["reuse_conversation"] else "no"
         rows.append(
             [
+                idx_str,
                 it["id"],
                 en_str,
                 it["status"],
@@ -387,7 +452,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
                 it["display_name"],
             ]
         )
-    print(format_table(["ID", "ENABLED", "STATUS", "SCHEDULE", "REUSE", "ROTATE", "NAME"], rows))
+    print(format_table(["#", "ID", "ENABLED", "STATUS", "SCHEDULE", "REUSE", "ROTATE", "NAME"], rows))
     if live_map is None:
         print("\nNote: live status unavailable outside an active Antigravity agent session (ANTIGRAVITY_CSRF_TOKEN not set).")
     return 0
@@ -395,10 +460,15 @@ def cmd_ls(args: argparse.Namespace) -> int:
 
 def cmd_rotate_run(args: argparse.Namespace) -> int:
     cfg_path = get_config_path(args.config)
+    sidecars_dir = get_sidecars_dir(args.sidecars_dir)
     cfg = load_config(cfg_path)
+    task_selector = args.task or args.task_pos
+    task_id: str | None = None
+    task_idx: int | None = None
     task_cfg: dict[str, Any] = {}
-    if args.task:
-        task_cfg = cfg.get("tasks", {}).get(args.task, {})
+    if task_selector:
+        task_id, task_idx = resolve_task_selector(task_selector, sidecars_dir, cfg, allow_new=True)
+        task_cfg = cfg.get("tasks", {}).get(task_id, {})
         if not isinstance(task_cfg, dict):
             task_cfg = {}
 
@@ -420,7 +490,7 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
             "status": "skipped",
             "reason": "missing_env",
             "detail": "ANTIGRAVITY_CONVERSATION_ID or ANTIGRAVITY_CSRF_TOKEN not set",
-            "task": args.task,
+            "task": task_id,
             "every": every,
         }
         print(json.dumps(result, ensure_ascii=False) if args.json else f"agy-automation skipped: {result['detail']}.")
@@ -472,7 +542,8 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
 
     result = {
         "action": action,
-        "task": args.task,
+        "index": task_idx,
+        "task": task_id,
         "conversation_id": conv_id,
         "every": every,
         "timezone": tz_name,
@@ -488,7 +559,8 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        task_label = f"task={args.task} " if args.task else ""
+        idx_prefix = f"[{task_idx}] " if task_idx is not None else ""
+        task_label = f"task={idx_prefix}{task_id} " if task_id else ""
         print(
             f"agy-automation [{action}] {task_label}every={every} "
             f"age={(today - create_date).days}d reason={reason}"
@@ -499,9 +571,23 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
 
 def cmd_rotate_status(args: argparse.Namespace) -> int:
     cfg_path = get_config_path(args.config)
+    sidecars_dir = get_sidecars_dir(args.sidecars_dir)
     cfg = load_config(cfg_path)
+    known_ids = list_known_task_ids(sidecars_dir, cfg)
+    idx_map = {tid: i for i, tid in enumerate(known_ids)}
     if args.json:
-        print(json.dumps({"config_path": str(cfg_path), "exists": cfg_path.exists(), **cfg}, ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                {
+                    "config_path": str(cfg_path),
+                    "exists": cfg_path.exists(),
+                    "indices": idx_map,
+                    **cfg,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
 
     print(f"Config: {cfg_path} ({'found' if cfg_path.exists() else 'default/not created yet'})")
@@ -511,7 +597,10 @@ def cmd_rotate_status(args: argparse.Namespace) -> int:
         print("Tasks: (none configured)")
         return 0
     print("Tasks:")
-    for name, item in sorted(tasks.items()):
+    for name in sorted(tasks.keys()):
+        item = tasks[name]
+        idx = idx_map.get(name)
+        idx_tag = f"[{idx}] " if idx is not None else ""
         every = item.get("every", cfg.get("default_every"))
         step = item.get("run_interval_days", 1)
         prefix = item.get("title_prefix", "")
@@ -524,16 +613,18 @@ def cmd_rotate_status(args: argparse.Namespace) -> int:
         if tz != cfg.get("timezone"):
             extra.append(f"tz={tz}")
         suffix = f" ({', '.join(extra)})" if extra else ""
-        print(f"  - {name}: {every}{suffix}")
+        print(f"  {idx_tag}{name}: {every}{suffix}")
     return 0
 
 
 def cmd_rotate_set(args: argparse.Namespace) -> int:
     cfg_path = get_config_path(args.config)
+    sidecars_dir = get_sidecars_dir(args.sidecars_dir)
     cfg = load_config(cfg_path)
+    task_id, task_idx = resolve_task_selector(args.task, sidecars_dir, cfg, allow_new=True)
     norm_every = validate_every(args.every)
     tasks = cfg.setdefault("tasks", {})
-    entry = dict(tasks.get(args.task, {}))
+    entry = dict(tasks.get(task_id, {}))
     entry["every"] = norm_every
     if args.title_prefix is not None:
         if args.title_prefix == "":
@@ -550,22 +641,26 @@ def cmd_rotate_set(args: argparse.Namespace) -> int:
     if args.tz is not None:
         ZoneInfo(args.tz)
         entry["timezone"] = args.tz
-    tasks[args.task] = entry
+    tasks[task_id] = entry
     save_config(cfg_path, cfg)
-    print(f"Updated {args.task} -> {json.dumps(entry, ensure_ascii=False)} in {cfg_path}")
+    idx_tag = f"[{task_idx}] " if task_idx is not None else ""
+    print(f"Updated {idx_tag}{task_id} -> {json.dumps(entry, ensure_ascii=False)} in {cfg_path}")
     return 0
 
 
 def cmd_rotate_remove(args: argparse.Namespace) -> int:
     cfg_path = get_config_path(args.config)
+    sidecars_dir = get_sidecars_dir(args.sidecars_dir)
     cfg = load_config(cfg_path)
+    task_id, task_idx = resolve_task_selector(args.task, sidecars_dir, cfg, allow_new=False)
     tasks = cfg.get("tasks", {})
-    if args.task not in tasks:
-        print(f"Task {args.task!r} not found in {cfg_path}", file=sys.stderr)
+    if task_id not in tasks:
+        print(f"Task {task_id!r} not found in {cfg_path}", file=sys.stderr)
         return 1
-    del tasks[args.task]
+    del tasks[task_id]
     save_config(cfg_path, cfg)
-    print(f"Removed {args.task!r} from {cfg_path}")
+    idx_tag = f"[{task_idx}] " if task_idx is not None else ""
+    print(f"Removed {idx_tag}{task_id} from {cfg_path}")
     return 0
 
 
@@ -575,12 +670,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="CLI toolkit for Antigravity scheduled automations (inspection & conversation rotation).",
     )
     parser.add_argument("--config", help=f"Path to rotation config JSON (default: {DEFAULT_CONFIG_PATH})")
+    parser.add_argument("--sidecars-dir", help=f"Override sidecars directory (default: {DEFAULT_SIDECARS_DIR})")
     sub = parser.add_subparsers(dest="command", required=True)
 
     # ls
     p_ls = sub.add_parser("ls", help="List scheduled automations, live status, and rotation policies.")
     p_ls.add_argument("--all", action="store_true", help="Include non-scheduled/plugin sidecars")
-    p_ls.add_argument("--sidecars-dir", help=f"Override sidecars directory (default: {DEFAULT_SIDECARS_DIR})")
     p_ls.add_argument("--json", action="store_true", help="Print machine-readable JSON output")
     p_ls.set_defaults(func=cmd_ls)
 
@@ -590,8 +685,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.set_defaults(func=cmd_rotate_status)
 
     # set
-    p_set = sub.add_parser("set", help="Set or update a task's rotation cadence.")
-    p_set.add_argument("task", help="Task ID (e.g. daily-infra-radar)")
+    p_set = sub.add_parser("set", help="Set or update a task's rotation cadence (accepts index, substring, or full ID).")
+    p_set.add_argument("task", help="Task index (e.g. 0, #1), unique substring (e.g. radar), or full ID")
     p_set.add_argument("every", help="Cadence: weekly | monthly | <N>d (e.g. 10d) | off")
     p_set.add_argument("--title-prefix", help="Optional auto-title prefix (empty string clears it)")
     p_set.add_argument("--run-interval-days", type=int, help="Days between runs (e.g. 7 for weekly jobs)")
@@ -599,13 +694,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_set.set_defaults(func=cmd_rotate_set)
 
     # remove
-    p_rm = sub.add_parser("remove", help="Remove a task from rotation config.")
-    p_rm.add_argument("task", help="Task ID to remove")
+    p_rm = sub.add_parser("remove", help="Remove a task from rotation config (accepts index, substring, or full ID).")
+    p_rm.add_argument("task", help="Task index, unique substring, or full ID")
     p_rm.set_defaults(func=cmd_rotate_remove)
 
     # run
     p_run = sub.add_parser("run", help="Evaluate and optionally title/archive the current conversation.")
-    p_run.add_argument("--task", help="Task ID in agy-automation.json (e.g. daily-infra-radar)")
+    p_run.add_argument("task_pos", nargs="?", help="Optional task index, unique substring, or full ID")
+    p_run.add_argument("--task", help="Task index, unique substring, or full ID")
     p_run.add_argument("--every", help="Override cadence: weekly | monthly | <N>d | off")
     p_run.add_argument("--tz", help="Override IANA timezone (e.g. Asia/Shanghai)")
     p_run.add_argument("--run-interval-days", type=int, help="Days between scheduled runs (default: 1; use 7 for weekly tasks)")
