@@ -9,7 +9,7 @@ This repository (`rig`) is a public personal workbench for developer configs and
   - Do **not** place standalone self-developed CLI tools inside `config/`.
 
 - **`tools/<tool-name>/` — Self-Contained Mini Tools**
-  - Store standalone utilities and productivity CLIs developed in-house that are too small to justify a separate repository (e.g., `tools/agy-conv-rotate/`).
+  - Store standalone utilities and productivity CLIs developed in-house that are too small to justify a separate repository (e.g., `tools/agy-automation/`).
   - Every `tools/<tool-name>/` directory **must be self-contained**:
     1. Its own `README.md` (purpose, install command such as symlinking into `~/.local/bin/`, usage, and env/config notes).
     2. Executable entrypoint(s) and source files with minimal or zero external dependencies where practical.
@@ -28,4 +28,4 @@ This repository (`rig`) is a public personal workbench for developer configs and
 
 Follow `[folder/subfolder] concise summary`:
 - `[config/herdr] refine pane keybindings`
-- `[tools/agy-conv-rotate] add weekly/monthly/Nd conversation rotation CLI`
+- `[tools/agy-automation] add scheduled automation CLI (ls + conversation rotation)`

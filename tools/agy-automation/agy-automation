@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""agy-conv-rotate: Generic conversation rotation CLI for Antigravity scheduled automations.
+"""agy-automation: Swiss-army CLI for managing Antigravity scheduled automations.
 
-Works with `--reuse-conversation` sidecars by archiving the active conversation via the
-local Antigravity ConversationService API when a configured period completes (`weekly`,
-`monthly`, `<N>d`, or `off`). On the next scheduled run, Antigravity automatically starts
-a fresh conversation for the new period.
+Subcommands:
+  ls      List configured scheduled automations (schedule, live status, rotation policy)
+  rotate  Manage period-based conversation rotation for `--reuse-conversation` automations
 """
 
 from __future__ import annotations
@@ -21,19 +20,37 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-DEFAULT_CONFIG_PATH = Path.home() / ".gemini" / "config" / "conv-rotate.json"
+DEFAULT_CONFIG_PATH = Path.home() / ".gemini" / "config" / "agy-automation.json"
+DEFAULT_SIDECARS_DIR = Path.home() / ".gemini" / "config" / "sidecars"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 DEFAULT_EVERY = "weekly"
 DAYS_RE = re.compile(r"^([1-9][0-9]*)d$")
+
+STATUS_SHORT = {
+    "SIDECAR_STATUS_RUNNING": "running",
+    "SIDECAR_STATUS_STOPPED": "stopped",
+    "SIDECAR_STATUS_STARTING": "starting",
+    "SIDECAR_STATUS_BACKOFF": "backoff",
+    "SIDECAR_STATUS_ERRORED": "errored",
+}
 
 
 def get_config_path(override: str | None = None) -> Path:
     if override:
         return Path(override).expanduser()
-    env_path = os.environ.get("AGY_CONV_ROTATE_CONFIG")
+    env_path = os.environ.get("AGY_AUTOMATION_CONFIG")
     if env_path:
         return Path(env_path).expanduser()
     return DEFAULT_CONFIG_PATH
+
+
+def get_sidecars_dir(override: str | None = None) -> Path:
+    if override:
+        return Path(override).expanduser()
+    env_path = os.environ.get("AGY_SIDECARS_DIR")
+    if env_path:
+        return Path(env_path).expanduser()
+    return DEFAULT_SIDECARS_DIR
 
 
 def validate_every(spec: str) -> str:
@@ -73,25 +90,24 @@ def save_config(path: Path, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def call_conversation_service(
-    method: str,
+def call_ls_rpc(
+    path: str,
     payload: dict[str, Any],
     ls_addr: str,
     csrf_token: str,
+    csrf_header: str,
+    connect_protocol: bool = False,
     timeout: float = 10.0,
 ) -> dict[str, Any]:
-    url = f"http://{ls_addr}/product.v1.ConversationService/{method}"
+    url = f"http://{ls_addr}{path}"
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Connect-Protocol-Version": "1",
-            "x-antigravity-csrf-token": csrf_token,
-        },
-        method="POST",
-    )
+    headers = {
+        "Content-Type": "application/json",
+        csrf_header: csrf_token,
+    }
+    if connect_protocol:
+        headers["Connect-Protocol-Version"] = "1"
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(req, timeout=timeout) as resp:
@@ -99,9 +115,48 @@ def call_conversation_service(
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace")
-        raise RuntimeError(f"ConversationService/{method} HTTP {e.code}: {detail}") from e
+        raise RuntimeError(f"RPC {path} HTTP {e.code}: {detail}") from e
     except urllib.error.URLError as e:
-        raise RuntimeError(f"ConversationService/{method} connection failed: {e}") from e
+        raise RuntimeError(f"RPC {path} connection failed: {e}") from e
+
+
+def call_conversation_service(
+    method: str,
+    payload: dict[str, Any],
+    ls_addr: str,
+    csrf_token: str,
+) -> dict[str, Any]:
+    return call_ls_rpc(
+        f"/product.v1.ConversationService/{method}",
+        payload,
+        ls_addr,
+        csrf_token,
+        csrf_header="x-antigravity-csrf-token",
+        connect_protocol=True,
+    )
+
+
+def fetch_live_sidecars(ls_addr: str, csrf_token: str) -> dict[str, dict[str, Any]] | None:
+    if not csrf_token:
+        return None
+    try:
+        resp = call_ls_rpc(
+            "/exa.language_server_pb.LanguageServerService/GetSidecars",
+            {},
+            ls_addr,
+            csrf_token,
+            csrf_header="x-codeium-csrf-token",
+            connect_protocol=False,
+            timeout=5.0,
+        )
+    except Exception:
+        return None
+    result: dict[str, dict[str, Any]] = {}
+    for entry in resp.get("sidecars", []):
+        sid = entry.get("sidecarId")
+        if sid:
+            result[sid] = entry
+    return result
 
 
 def evaluate_rotation(
@@ -143,7 +198,6 @@ def evaluate_rotation(
     n_days = int(m.group(1))
     if n_days == 1:
         return True, "every_1d"
-    # Archive on the Nth day (age_days == N-1) or when next run would exceed the N-day window.
     if age_days + step >= n_days:
         return True, f"reached_{n_days}d:age={age_days}d,step={step}d"
     return False, f"within_{n_days}d:age={age_days}d"
@@ -172,7 +226,171 @@ def format_period_title(
     return f"{title_prefix} · {create_date.isoformat()}"
 
 
-def cmd_run(args: argparse.Namespace) -> int:
+def format_table(headers: list[str], rows: list[list[str]]) -> str:
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i in range(len(headers) - 1):
+            widths[i] = max(widths[i], len(row[i]))
+    lines = []
+    header_line = "  ".join(
+        headers[i].ljust(widths[i]) if i < len(headers) - 1 else headers[i]
+        for i in range(len(headers))
+    )
+    lines.append(header_line)
+    for row in rows:
+        line = "  ".join(
+            row[i].ljust(widths[i]) if i < len(headers) - 1 else row[i]
+            for i in range(len(headers))
+        )
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def cmd_ls(args: argparse.Namespace) -> int:
+    sidecars_dir = get_sidecars_dir(args.sidecars_dir)
+    cfg = load_config(get_config_path(args.config))
+    rot_tasks = cfg.get("tasks", {})
+
+    ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "localhost:5387"
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
+    live_map = fetch_live_sidecars(ls_addr, csrf)
+
+    items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    if sidecars_dir.exists():
+        for sidecar_file in sorted(sidecars_dir.glob("*/sidecar.json")):
+            sid = sidecar_file.parent.name
+            try:
+                raw = json.loads(sidecar_file.read_text(encoding="utf-8"))
+            except Exception as exc:
+                items.append(
+                    {
+                        "id": sid,
+                        "builtin": "invalid",
+                        "display_name": f"(parse error: {exc})",
+                        "schedule": "-",
+                        "reuse_conversation": False,
+                        "enabled": None,
+                        "status": "invalid_json",
+                        "rotate": "-",
+                        "path": str(sidecar_file),
+                    }
+                )
+                seen_ids.add(sid)
+                continue
+
+            builtin = raw.get("builtin", "")
+            if not args.all and builtin != "schedule":
+                continue
+
+            s_args = raw.get("args") or []
+            schedule = s_args[0] if (builtin == "schedule" and s_args) else "-"
+            reuse = "--reuse-conversation" in s_args
+
+            live = live_map.get(sid) if live_map is not None else None
+            if live is not None:
+                enabled: bool | None = bool(live.get("userConfig", {}).get("enabled", False))
+                raw_status = live.get("status", "")
+                status = STATUS_SHORT.get(raw_status, raw_status or "unknown")
+                last_error = live.get("lastError")
+            elif live_map is not None:
+                enabled = False
+                status = "unregistered"
+                last_error = None
+            else:
+                enabled = None
+                status = "offline"
+                last_error = None
+
+            rot = rot_tasks.get(sid)
+            if isinstance(rot, dict):
+                rot_every = rot.get("every", cfg.get("default_every", DEFAULT_EVERY))
+                rot_step = rot.get("run_interval_days", 1)
+                rot_str = f"{rot_every} (int={rot_step}d)" if rot_step != 1 else rot_every
+            else:
+                rot_str = "-"
+
+            items.append(
+                {
+                    "id": sid,
+                    "builtin": builtin or "command",
+                    "display_name": raw.get("display_name") or sid,
+                    "description": raw.get("description") or "",
+                    "schedule": schedule,
+                    "reuse_conversation": reuse,
+                    "enabled": enabled,
+                    "status": status,
+                    "last_error": last_error,
+                    "rotate": rot_str,
+                    "path": str(sidecar_file),
+                }
+            )
+            seen_ids.add(sid)
+
+    if args.all and live_map:
+        for sid, live in sorted(live_map.items()):
+            if sid in seen_ids:
+                continue
+            enabled = bool(live.get("userConfig", {}).get("enabled", False))
+            raw_status = live.get("status", "")
+            items.append(
+                {
+                    "id": sid,
+                    "builtin": "plugin/builtin",
+                    "display_name": sid,
+                    "description": "",
+                    "schedule": "-",
+                    "reuse_conversation": False,
+                    "enabled": enabled,
+                    "status": STATUS_SHORT.get(raw_status, raw_status or "unknown"),
+                    "last_error": live.get("lastError"),
+                    "rotate": "-",
+                    "path": live.get("pluginPath") or "",
+                }
+            )
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "sidecars_dir": str(sidecars_dir),
+                    "live_status_available": live_map is not None,
+                    "count": len(items),
+                    "automations": items,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    if not items:
+        print(f"No scheduled automations found in {sidecars_dir}.")
+        return 0
+
+    rows = []
+    for it in items:
+        en_str = "?" if it["enabled"] is None else ("on" if it["enabled"] else "off")
+        reuse_str = "yes" if it["reuse_conversation"] else "no"
+        rows.append(
+            [
+                it["id"],
+                en_str,
+                it["status"],
+                it["schedule"],
+                reuse_str,
+                it["rotate"],
+                it["display_name"],
+            ]
+        )
+    print(format_table(["ID", "ENABLED", "STATUS", "SCHEDULE", "REUSE", "ROTATE", "NAME"], rows))
+    if live_map is None:
+        print("\nNote: live status unavailable outside an active Antigravity agent session (ANTIGRAVITY_CSRF_TOKEN not set).")
+    return 0
+
+
+def cmd_rotate_run(args: argparse.Namespace) -> int:
     cfg_path = get_config_path(args.config)
     cfg = load_config(cfg_path)
     task_cfg: dict[str, Any] = {}
@@ -184,7 +402,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     tz_name = args.tz or task_cfg.get("timezone") or cfg.get("timezone") or DEFAULT_TIMEZONE
     every = validate_every(args.every or task_cfg.get("every") or cfg.get("default_every") or DEFAULT_EVERY)
     run_interval_days = int(args.run_interval_days or task_cfg.get("run_interval_days") or 1)
-    title_prefix = "" if args.no_title else (args.title_prefix if args.title_prefix is not None else task_cfg.get("title_prefix", ""))
+    title_prefix = (
+        ""
+        if args.no_title
+        else (args.title_prefix if args.title_prefix is not None else task_cfg.get("title_prefix", ""))
+    )
 
     conv_id = args.conversation_id or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
     csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
@@ -198,7 +420,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             "task": args.task,
             "every": every,
         }
-        print(json.dumps(result, ensure_ascii=False) if args.json else f"agy-conv-rotate skipped: {result['detail']}.")
+        print(json.dumps(result, ensure_ascii=False) if args.json else f"agy-automation rotate skipped: {result['detail']}.")
         return 0
 
     tz = ZoneInfo(tz_name)
@@ -265,14 +487,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     else:
         task_label = f"task={args.task} " if args.task else ""
         print(
-            f"agy-conv-rotate [{action}] {task_label}every={every} "
+            f"agy-automation rotate [{action}] {task_label}every={every} "
             f"age={(today - create_date).days}d reason={reason}"
             + (f" title={desired_title!r}" if needs_title else "")
         )
     return 0
 
 
-def cmd_status(args: argparse.Namespace) -> int:
+def cmd_rotate_status(args: argparse.Namespace) -> int:
     cfg_path = get_config_path(args.config)
     cfg = load_config(cfg_path)
     if args.json:
@@ -303,7 +525,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_set(args: argparse.Namespace) -> int:
+def cmd_rotate_set(args: argparse.Namespace) -> int:
     cfg_path = get_config_path(args.config)
     cfg = load_config(cfg_path)
     norm_every = validate_every(args.every)
@@ -331,7 +553,7 @@ def cmd_set(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_remove(args: argparse.Namespace) -> int:
+def cmd_rotate_remove(args: argparse.Namespace) -> int:
     cfg_path = get_config_path(args.config)
     cfg = load_config(cfg_path)
     tasks = cfg.get("tasks", {})
@@ -346,14 +568,25 @@ def cmd_remove(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="agy-conv-rotate",
-        description="Rotate reused Antigravity scheduled-automation conversations on a configurable cadence.",
+        prog="agy-automation",
+        description="CLI toolkit for Antigravity scheduled automations (inspection & conversation rotation).",
     )
-    parser.add_argument("--config", help=f"Path to config JSON (default: {DEFAULT_CONFIG_PATH})")
+    parser.add_argument("--config", help=f"Path to rotation config JSON (default: {DEFAULT_CONFIG_PATH})")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_run = sub.add_parser("run", help="Evaluate and optionally archive the current conversation.")
-    p_run.add_argument("--task", help="Task ID in conv-rotate.json (e.g. daily-infra-radar)")
+    # ls
+    p_ls = sub.add_parser("ls", help="List scheduled automations, live status, and rotation policies.")
+    p_ls.add_argument("--all", action="store_true", help="Include non-scheduled/plugin sidecars")
+    p_ls.add_argument("--sidecars-dir", help=f"Override sidecars directory (default: {DEFAULT_SIDECARS_DIR})")
+    p_ls.add_argument("--json", action="store_true", help="Print machine-readable JSON output")
+    p_ls.set_defaults(func=cmd_ls)
+
+    # rotate
+    p_rot = sub.add_parser("rotate", help="Manage period-based conversation rotation for --reuse-conversation.")
+    rot_sub = p_rot.add_subparsers(dest="rotate_command", required=True)
+
+    p_run = rot_sub.add_parser("run", help="Evaluate and optionally title/archive the current conversation.")
+    p_run.add_argument("--task", help="Task ID in agy-automation.json (e.g. daily-infra-radar)")
     p_run.add_argument("--every", help="Override cadence: weekly | monthly | <N>d | off")
     p_run.add_argument("--tz", help="Override IANA timezone (e.g. Asia/Shanghai)")
     p_run.add_argument("--run-interval-days", type=int, help="Days between scheduled runs (default: 1; use 7 for weekly tasks)")
@@ -363,23 +596,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--dry-run", action="store_true", help="Evaluate without calling UpdateConversation")
     p_run.add_argument("--force", action="store_true", help="Archive immediately regardless of cadence")
     p_run.add_argument("--json", action="store_true", help="Print machine-readable JSON output")
-    p_run.set_defaults(func=cmd_run)
+    p_run.set_defaults(func=cmd_rotate_run)
 
-    p_status = sub.add_parser("status", help="Show configured rotation policies.")
+    p_status = rot_sub.add_parser("status", help="Show configured rotation policies.")
     p_status.add_argument("--json", action="store_true", help="Print JSON output")
-    p_status.set_defaults(func=cmd_status)
+    p_status.set_defaults(func=cmd_rotate_status)
 
-    p_set = sub.add_parser("set", help="Set or update a task's rotation cadence.")
+    p_set = rot_sub.add_parser("set", help="Set or update a task's rotation cadence.")
     p_set.add_argument("task", help="Task ID (e.g. daily-infra-radar)")
     p_set.add_argument("every", help="Cadence: weekly | monthly | <N>d (e.g. 10d) | off")
     p_set.add_argument("--title-prefix", help="Optional auto-title prefix (empty string clears it)")
     p_set.add_argument("--run-interval-days", type=int, help="Days between runs (e.g. 7 for weekly jobs)")
     p_set.add_argument("--tz", help="Optional per-task IANA timezone")
-    p_set.set_defaults(func=cmd_set)
+    p_set.set_defaults(func=cmd_rotate_set)
 
-    p_rm = sub.add_parser("remove", help="Remove a task from config.")
+    p_rm = rot_sub.add_parser("remove", help="Remove a task from rotation config.")
     p_rm.add_argument("task", help="Task ID to remove")
-    p_rm.set_defaults(func=cmd_remove)
+    p_rm.set_defaults(func=cmd_rotate_remove)
 
     return parser
 
@@ -390,7 +623,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except Exception as exc:
-        print(f"agy-conv-rotate error: {exc}", file=sys.stderr)
+        print(f"agy-automation error: {exc}", file=sys.stderr)
         return 1
 
 
