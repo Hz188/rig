@@ -10,7 +10,7 @@ A zero-dependency CLI toolkit for inspecting and managing Antigravity scheduled 
 ## Layout
 
 ```text
-tools/agy-automation/
+agy-automation/
 ├── agy-automation               # Executable Python 3 CLI (stdlib only)
 ├── agy-automation.example.json  # Sanitized rotation config template
 └── README.md

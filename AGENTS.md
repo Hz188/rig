@@ -2,15 +2,15 @@
 
 This repository (`rig`) is a public personal workbench for developer configs and self-contained mini productivity tools. Follow these rules whenever adding or editing files here.
 
-## 1. Directory Boundaries (`config/` vs `tools/`)
+## 1. Directory Boundaries (`config/` vs Top-Level `<tool-name>/`)
 
 - **`config/<app>/` — Configurations & Glue Only**
   - Store configs, themes, keymaps, layouts, launchd templates, and lifecycle hooks for **existing third-party applications** (e.g., `nvim`, `starship`, `herdr`, `hammerspoon`, `antigravity/hooks`).
   - Do **not** place standalone self-developed CLI tools inside `config/`.
 
-- **`tools/<tool-name>/` — Self-Contained Mini Tools**
-  - Store standalone utilities and productivity CLIs developed in-house that are too small to justify a separate repository (e.g., `tools/agy-automation/`).
-  - Every `tools/<tool-name>/` directory **must be self-contained**:
+- **`<tool-name>/` — Flat Top-Level Self-Contained Mini Tools**
+  - Keep standalone utilities and productivity CLIs developed in-house flat at the repository root (no extra `tools/` wrapper directory), e.g., `agy-automation/`.
+  - Every `<tool-name>/` directory **must be self-contained**:
     1. Its own `README.md` (purpose, install command such as symlinking into `~/.local/bin/`, usage, and env/config notes).
     2. Executable entrypoint(s) and source files with minimal or zero external dependencies where practical.
     3. A sanitized `*.example.json` / template config when the tool reads machine-local state (never commit personal runtime configs or state files).
@@ -28,4 +28,4 @@ This repository (`rig`) is a public personal workbench for developer configs and
 
 Follow `[folder/subfolder] concise summary`:
 - `[config/herdr] refine pane keybindings`
-- `[tools/agy-automation] add scheduled automation CLI (ls + conversation rotation)`
+- `[agy-automation] add scheduled automation CLI (ls + conversation rotation)`

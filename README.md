@@ -9,7 +9,7 @@ A *rig* is a tuned set of gear built to fit the person using it. This repository
 ## Repository Layout
 
 - **`config/<app>/`** — Sanitized configurations, themes, keymaps, and lifecycle hooks for existing tools (`nvim`, `starship`, `herdr`, `hammerspoon`, `antigravity`, `heptabase-bridge`).
-- **`tools/<tool-name>/`** — Self-contained mini utilities and productivity CLIs developed here (each directory includes its own `README.md`, source, and sanitized example config, ready to symlink/install into `~/.local/bin/`).
+- **`<tool-name>/`** — Flat top-level directories for self-contained mini utilities and productivity CLIs developed here (e.g., `agy-automation/`). Each directory includes its own `README.md`, source, and sanitized example config, ready to symlink/install into `~/.local/bin/`.
 
 See [AGENTS.md](AGENTS.md) for contribution and hygiene rules followed by coding agents.
 
