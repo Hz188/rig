@@ -4,7 +4,7 @@
 
 ## 1. 一阶可达平铺原则（禁止多层嵌套）
 
-- **全部一级平铺**：无论是外部工具配置（如 `herdr/`、`hammerspoon/`、`antigravity/`、`nvim/`、`starship/`、`heptabase-bridge/`），还是自研独立 mini 工具（如 `agy-automation/`），**一律直接作为仓库根目录的一级子目录**，禁止再套 `config/`、`tools/` 等多余中间目录。
+- **全部一级平铺**：无论是外部工具配置（如 `herdr/`、`hammerspoon/`、`antigravity/`、`vim/`、`starship/`、`heptabase-bridge/`），还是自研独立 mini 工具（如 `agy-automation/`），**一律直接作为仓库根目录的一级子目录**，禁止再套 `config/`、`tools/` 等多余中间目录。
 - **自研 mini 工具必须自包含**：每个 `<tool-name>/` 目录应尽量零第三方依赖，且内部自带：
   1. 中文 `README.md`（定位、安装/软链到 `~/.local/bin/` 的命令、常用示例、环境变量说明）；
   2. 可执行入口与源码；
