@@ -28,12 +28,12 @@ cp -n conv-rotate.example.json ~/.gemini/config/conv-rotate.json
 
 ## Supported Cadences
 
-| Cadence | Behavior | Typical Use |
+| Cadence | Behavior | Auto-Title Format (when `title_prefix` is set) |
 | :--- | :--- | :--- |
-| `weekly` | One conversation per ISO week; archives on the final run of the week (or after a missed-week rollover) | Daily automations aligned to calendar weeks |
-| `monthly` | One conversation per calendar month; supports `--run-interval-days 7` for weekly jobs so the final Friday archives cleanly | Weekly automations |
-| `<N>d` (e.g. `3d`, `7d`, `10d`, `14d`, `30d`) | Fixed N-day rolling window based on conversation creation date | Custom multi-day cadence |
-| `off` | Pause auto-archiving without editing any `sidecar.json` | Temporary hold |
+| `weekly` | One conversation per ISO week; archives on the final run of the week (or after a missed-week rollover) | `<Prefix> · 2026-12-28~01-03 (W53)` |
+| `monthly` | One conversation per calendar month; supports `--run-interval-days 7` for weekly jobs so the final Friday archives cleanly | `<Prefix> · 2026-12` |
+| `<N>d` (e.g. `3d`, `7d`, `10d`, `14d`, `30d`) | Fixed N-day rolling window based on conversation creation date | `<Prefix> · 2026-12-28~01-06 (10d)` |
+| `off` | Pause auto-archiving without editing any `sidecar.json` | `<Prefix> · 2026-12-28` |
 
 ## Usage
 

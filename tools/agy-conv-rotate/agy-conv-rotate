@@ -157,11 +157,18 @@ def format_period_title(
     norm = validate_every(every)
     if norm == "weekly":
         iso = create_date.isocalendar()
-        return f"{title_prefix} · {iso.year}-W{iso.week:02d}"
+        week_start = create_date - datetime.timedelta(days=create_date.isoweekday() - 1)
+        week_end = week_start + datetime.timedelta(days=6)
+        return f"{title_prefix} · {week_start.isoformat()}~{week_end.strftime('%m-%d')} (W{iso.week:02d})"
     if norm == "monthly":
         return f"{title_prefix} · {create_date.year}-{create_date.month:02d}"
-    if DAYS_RE.match(norm):
-        return f"{title_prefix} · {create_date.isoformat()} ({norm})"
+    m = DAYS_RE.match(norm)
+    if m:
+        n_days = int(m.group(1))
+        if n_days == 1:
+            return f"{title_prefix} · {create_date.isoformat()} (1d)"
+        end_date = create_date + datetime.timedelta(days=n_days - 1)
+        return f"{title_prefix} · {create_date.isoformat()}~{end_date.strftime('%m-%d')} ({norm})"
     return f"{title_prefix} · {create_date.isoformat()}"
 
 
