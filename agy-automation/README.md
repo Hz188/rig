@@ -1,22 +1,22 @@
 # agy-automation
 
-A zero-dependency CLI toolkit for inspecting and managing Antigravity scheduled automations (`~/.gemini/config/sidecars/`).
+面向 Antigravity 定时自动化（`~/.gemini/config/sidecars/`）的零依赖 CLI 工具集。
 
-## Features
+## 核心能力
 
-1. **`agy-automation ls`** — List scheduled automations with their cron schedule, `--reuse-conversation` flag, configured rotation policy, and live enabled/running state (via local Language Server `GetSidecars` RPC when available).
-2. **`agy-automation status / set / remove / run`** — Period-based conversation rotation & auto-titling for automations running with `--reuse-conversation`. Archives the active thread via `ConversationService/UpdateConversation` when a period finishes so the next scheduled run opens a fresh conversation automatically.
+1. **`agy-automation ls`**：一眼列出所有定时自动化任务，展示编号 `#`、启用状态、实时运行状态（通过本地 Language Server `GetSidecars` RPC 获取；离线终端下自动优雅降级）、Cron 调度、`--reuse-conversation` 状态及会话轮换策略。
+2. **`agy-automation status / set / remove / run`**：为开启 `--reuse-conversation` 的定时任务提供**按周期自动归档 + 自动打日期窗口标题**能力。周期结束时自动调用本地 `ConversationService/UpdateConversation` 归档当前会话，下一次定时触发自动开启新周期会话。
 
-## Layout
+## 目录结构
 
 ```text
 agy-automation/
-├── agy-automation               # Executable Python 3 CLI (stdlib only)
-├── agy-automation.example.json  # Sanitized rotation config template
+├── agy-automation               # Python 3 可执行 CLI（仅标准库，零外部依赖）
+├── agy-automation.example.json  # 脱敏轮换配置模板
 └── README.md
 ```
 
-## Install
+## 安装
 
 ```bash
 chmod +x agy-automation
@@ -25,62 +25,64 @@ ln -sf "$(pwd)/agy-automation" ~/.local/bin/agy-automation
 cp -n agy-automation.example.json ~/.gemini/config/agy-automation.json
 ```
 
-## Usage
+## 支持的轮换周期
 
-### List Automations
+| 周期配置 | 行为说明 | 自动标题格式（配置 `title_prefix` 时） |
+| :--- | :--- | :--- |
+| `weekly` | 按 ISO 自然周轮换：周期最后一次运行（或跨周休眠补跑）自动归档 | `<前缀> · 2026-12-28~01-03 (W53)` |
+| `monthly` | 按自然月轮换；配合 `--run-interval-days 7` 适配每周任务，在当月最后一个周五自动归档 | `<前缀> · 2026-12` |
+| `<N>d`（如 `3d`、`7d`、`10d`、`14d`、`30d`） | 按会话创建日期起算的固定 N 天窗口轮换 | `<前缀> · 2026-12-28~01-06 (10d)` |
+| `off` | 暂停自动归档（无需修改任何 `sidecar.json`） | `<前缀> · 2026-12-28` |
+
+## 常用命令
+
+### 1. 查看自动化任务与轮换策略
 
 ```bash
-agy-automation ls          # Scheduled automations table
-agy-automation ls --all    # Include non-scheduled/plugin sidecars
-agy-automation ls --json   # Machine-readable JSON
+agy-automation ls          # 列出所有定时自动化（带 0, 1, 2... 稳定编号）
+agy-automation ls --all    # 包含非定时/内置 sidecar
+agy-automation ls --json   # 输出 JSON
+agy-automation status      # 查看已配置的轮换策略
 ```
 
-### Manage Conversation Rotation
+### 2. 修改周期或手动触发（支持编号、唯一子串或完整 ID）
 
-| Cadence | Behavior | Auto-Title Format (when `title_prefix` is set) |
-| :--- | :--- | :--- |
-| `weekly` | One conversation per ISO week; archives on the final run of the week (or after a missed-week rollover) | `<Prefix> · 2026-12-28~01-03 (W53)` |
-| `monthly` | One conversation per calendar month; supports `--run-interval-days 7` for weekly jobs so the final Friday archives cleanly | `<Prefix> · 2026-12` |
-| `<N>d` (e.g. `3d`, `7d`, `10d`, `14d`, `30d`) | Fixed N-day rolling window based on conversation creation date | `<Prefix> · 2026-12-28~01-06 (10d)` |
-| `off` | Pause auto-archiving without editing any `sidecar.json` | `<Prefix> · 2026-12-28` |
+`set` / `remove` / `run` 均支持用 `ls` 显示的编号（`0`、`#1`、`@1`）、唯一子串（如 `radar`、`inbox`）或完整任务 ID 指定目标：
 
 ```bash
-# View configured rotation policies (with stable #0, #1, ... indices)
-agy-automation status
-
-# Change a task's cadence using its index, unique substring, or full ID
-agy-automation set 1 10d                                 # by index from `ls` / `status`
-agy-automation set radar 10d --title-prefix "Daily Radar" # by unique substring
+# 一键修改周期（无需编辑 sidecar.json 或重新审批权限）
+agy-automation set 1 10d                                  # 按编号
+agy-automation set radar 10d --title-prefix "Daily Radar" # 按唯一子串
 agy-automation set weekly-review monthly --run-interval-days 7
 
-# Dry-run evaluation against the active conversation
+# 试跑检查（不实际调用 UpdateConversation）
 agy-automation run 1 --dry-run --json
 
-# Force-archive the active conversation now so the next run opens a fresh one
+# 立即强制归档当前会话，使下一次定时触发新开会话
 agy-automation run 1 --force
 
-# Remove a task from config
+# 移除某条任务的轮换策略
 agy-automation remove 1
 ```
 
-## Wiring into an Antigravity Scheduled Automation
+## 接入 Antigravity 定时自动化
 
-1. Keep `"--reuse-conversation"` in the automation's `sidecar.json`.
-2. Add least-privilege permission for the installed binary:
+1. 在 `sidecar.json` 中保留 `"--reuse-conversation"`。
+2. 在 `agent_permissions.access_grants` 中仅放行这一条最小权限命令：
    ```json
    "command(/Users/<you>/.local/bin/agy-automation)"
    ```
-3. Add a final step in the automation prompt:
+3. 在自动化 Prompt 末尾加入一步（自动化脚本内建议使用完整 `<task-id>`，避免新增任务时编号顺移）：
    ```text
-   Run `/Users/<you>/.local/bin/agy-automation run --task <task-id>` to apply period-based conversation rotation.
+   执行 `/Users/<you>/.local/bin/agy-automation run --task <task-id>` 按配置周期维护会话标题并在周期结束时自动归档。
    ```
 
-## Environment Variables
+## 环境变量
 
-Provided automatically by Antigravity inside agent shell sessions:
+在 Antigravity Agent 会话中自动注入：
 
-- `ANTIGRAVITY_CONVERSATION_ID` — active conversation ID
-- `ANTIGRAVITY_CSRF_TOKEN` — local Language Server CSRF token
-- `ANTIGRAVITY_LS_ADDRESS` — local Language Server address (default `localhost:5387`)
-- `AGY_AUTOMATION_CONFIG` — optional override for `~/.gemini/config/agy-automation.json`
-- `AGY_SIDECARS_DIR` — optional override for `~/.gemini/config/sidecars`
+- `ANTIGRAVITY_CONVERSATION_ID`：当前会话 ID
+- `ANTIGRAVITY_CSRF_TOKEN`：本地 Language Server CSRF Token
+- `ANTIGRAVITY_LS_ADDRESS`：本地 Language Server 地址（默认 `localhost:5387`）
+- `AGY_AUTOMATION_CONFIG`：可选，覆盖默认配置文件路径 `~/.gemini/config/agy-automation.json`
+- `AGY_SIDECARS_DIR`：可选，覆盖默认 sidecar 目录 `~/.gemini/config/sidecars`
