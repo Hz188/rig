@@ -1,0 +1,134 @@
+" ==============================================================================
+" Zero-plugin daily .vimrc (local macOS & remote Linux / SSH)
+" ==============================================================================
+
+set nocompatible
+syntax on
+filetype plugin indent on
+
+" --- 编码与基础行为 ---
+set encoding=utf-8
+set fileencodings=utf-8,gbk,latin1
+set hidden                        " 允许切换未保存的 buffer
+set autoread                      " 外部修改文件时自动重载
+set backspace=indent,eol,start    " 正常退格删缩进、换行与插入点前字符
+set whichwrap+=<,>,[,]            " 方向键在行首尾自动跨行
+set shortmess+=I                  " 关闭启动欢迎页
+set noerrorbells visualbell t_vb= " 关闭提示音与闪屏
+set mouse=a                       " 允许鼠标滚轮与点击定位
+set updatetime=300
+set timeoutlen=500
+set ttimeout
+set ttimeoutlen=10                " 消除终端按 Esc 的延迟感
+
+" --- 界面、行号与视野 ---
+set number                        " 当前行显示绝对行号
+set relativenumber                " 其余行显示相对行号（方便 8j / 5k 跳转）
+set cursorline                    " 高亮当前行
+set nowrap                        " 默认不自动折行（可用 <leader>z 临时切换）
+set scrolloff=8                   " 上下滚动保留 8 行上下文
+set sidescrolloff=8               " 左右滚动保留 8 列上下文
+set showcmd                       " 右下角实时显示正在敲的命令前缀
+set showmatch                     " 输入括号时短暂高亮匹配括号
+set laststatus=2                  " 始终显示状态栏
+set splitright                    " :vsplit 默认开在右侧
+set splitbelow                    " :split 默认开在下方
+set wildmenu                      " 命令行 Tab 补全可视化菜单
+set wildmode=longest:full,full
+set statusline=%f\ %m%r%h%w%=%y\ [%{&fileencoding?&fileencoding:&encoding}]\ [%{&ff}]\ [%l/%L,\ %c]\ [%p%%]
+
+" --- 缩进 ---
+set expandtab                     " Tab 转空格
+set tabstop=4
+set shiftwidth=4
+set softtabstop=4
+set shiftround                    " >> / << 对齐到 shiftwidth 的整数倍
+set autoindent
+set smartindent
+
+" --- 搜索 ---
+set ignorecase                    " 默认忽略大小写
+set smartcase                     " 包含大写字母时自动区分大小写
+set incsearch                     " 实时增量匹配
+set hlsearch                      " 高亮所有匹配结果
+
+" --- 文件安全、持久撤销与剪贴板 ---
+set nobackup
+set nowritebackup
+set noswapfile                    " 避免目录里散落 .swp 文件
+
+if has('persistent_undo')
+  let s:undo_dir = expand('~/.vim/undo')
+  if !isdirectory(s:undo_dir)
+    call mkdir(s:undo_dir, 'p', 0700)
+  endif
+  let &undodir = s:undo_dir
+  set undofile                    " 关闭 Vim 重开后依然能按 u 撤销
+endif
+
+if has('unnamedplus')
+  set clipboard=unnamed,unnamedplus
+elseif has('clipboard')
+  set clipboard=unnamed
+endif
+
+" --- 重新打开文件自动回到上次光标位置（跳过 git commit） ---
+augroup restore_cursor
+  autocmd!
+  autocmd BufReadPost *
+        \ if &ft !=# 'gitcommit' && line("'\"") >= 1 && line("'\"") <= line("$") |
+        \   execute 'normal! g`"' |
+        \ endif
+augroup END
+
+" --- 终端光标形状：插入模式竖线，普通模式方块 ---
+if !has('gui_running')
+  let &t_SI = "\e[6 q"
+  let &t_EI = "\e[2 q"
+endif
+
+" --- 高频顺手键位映射 ---
+let mapleader = " "
+
+" 快速退出插入模式 & 插入模式跳转行首/行尾（与 Neovim 习惯对齐）
+inoremap jk <Esc>
+inoremap <C-h> <Esc>I
+inoremap <C-l> <Esc>A
+
+" 连按两次 Esc 清除搜索高亮
+nnoremap <silent> <Esc><Esc> :nohlsearch<CR>
+
+" 视觉模式缩进后保持选中
+vnoremap < <gv
+vnoremap > >gv
+
+" H / L 跳到行首非空字符 / 行尾
+nnoremap H ^
+nnoremap L $
+vnoremap H ^
+vnoremap L $
+
+" Y 与 D/C 对齐：复制到行尾
+nnoremap Y y$
+
+" 选中后粘贴不污染剪贴板（被替换文本丢进黑洞寄存器）
+xnoremap <leader>p "_dP
+
+" 搜索跳转时保持命中行居中
+nnoremap n nzzzv
+nnoremap N Nzzzv
+
+" 折行开启时按屏幕行上下移动
+nnoremap <expr> j v:count == 0 ? 'gj' : 'j'
+nnoremap <expr> k v:count == 0 ? 'gk' : 'k'
+
+" 窗口间切换免按 Ctrl-w
+nnoremap <C-h> <C-w>h
+nnoremap <C-j> <C-w>j
+nnoremap <C-k> <C-w>k
+nnoremap <C-l> <C-w>l
+
+" 高频小工具：保存、退出、开关自动折行
+nnoremap <leader>w :w<CR>
+nnoremap <leader>q :q<CR>
+nnoremap <leader>z :set wrap!<CR>

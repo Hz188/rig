@@ -15,6 +15,7 @@
 | [heptabase-bridge/](heptabase-bridge/) | 工具配置 | macOS 本地 Heptabase HTTP 桥接守护进程与 SSH `RemoteForward` 远程客户端 |
 | [nvim/](nvim/) | 工具配置 | Neovim 配置（`init.lua`、`lua/`、`lazy-lock.json`） |
 | [starship/](starship/) | 工具配置 | Starship 终端提示符配置 |
+| [vim/](vim/) | 工具配置 | 零插件原生 Vim 配置（`vimrc`，本机与 SSH 远程通用） |
 
 仓库规范与 Agent 协作约束见 [AGENTS.md](AGENTS.md)。
 
