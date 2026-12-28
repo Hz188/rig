@@ -369,8 +369,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "ui": {"resourceUri": APP_URI},
             "com.google.antigravity/ui": {
                 "entrypoints": [
-                    {"type": "global", "title": "Automations 轮换"},
-                    {"type": "aux_pane", "title": "Automations 轮换"},
+                    {"type": "aux_pane", "title": "Automations 轮换", "hideFloatingComposer": True},
                 ]
             },
         },
