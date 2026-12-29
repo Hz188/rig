@@ -2,7 +2,7 @@
 """Zero-dependency stdio MCP App server for agy-automation.
 
 Serves the interactive Automations Rotation UI (`ui://agy-automation/app.html`)
-for Antigravity's left sidebar (`global`), side pane (`aux_pane`), and inline chat.
+as a standalone full-page view from Antigravity's main left sidebar (`global`).
 Reads scheduled sidecars from `~/.gemini/config/sidecars/` and reads/writes
 rotation policies in `~/.gemini/config/agy-automation.json`.
 """
@@ -282,6 +282,7 @@ def build_state() -> Dict[str, Any]:
                     "has_cli_grant": False,
                     "sidecar_path": str(sc_file),
                     "sidecar_uri": sc_file.as_uri(),
+                    "sidecar_json": "",
                     "access_grants": [],
                     "prompt_preview": "",
                 }
@@ -306,6 +307,7 @@ def build_state() -> Dict[str, Any]:
                 "has_cli_grant": has_cli_grant,
                 "sidecar_path": str(sc_file),
                 "sidecar_uri": sc_file.as_uri(),
+                "sidecar_json": json.dumps(raw, ensure_ascii=False, indent=2),
                 "access_grants": grants,
                 "prompt_preview": prompt_preview,
             }
@@ -326,6 +328,7 @@ def build_state() -> Dict[str, Any]:
                 "has_cli_grant": False,
                 "sidecar_path": "",
                 "sidecar_uri": "",
+                "sidecar_json": "",
                 "access_grants": [],
                 "prompt_preview": "",
             },
@@ -489,7 +492,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "ui": {"resourceUri": APP_URI},
             "com.google.antigravity/ui": {
                 "entrypoints": [
-                    {"type": "aux_pane", "title": "Automations 轮换", "hideFloatingComposer": True},
+                    {"type": "global", "title": "Automations 轮换"},
                 ]
             },
         },

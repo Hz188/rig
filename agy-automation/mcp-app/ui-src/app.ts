@@ -3,7 +3,6 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import { z } from 'zod';
 
 interface RunHistoryEntry {
   run_at: string;
@@ -47,6 +46,7 @@ interface AutomationItem {
   has_cli_grant: boolean;
   sidecar_path: string;
   sidecar_uri: string;
+  sidecar_json?: string;
   access_grants: string[];
   prompt_preview: string;
   configured: boolean;
@@ -82,6 +82,7 @@ let currentState: AppState | null = null;
 let busy = false;
 let toastTimer: number | null = null;
 const expandedCards = new Set<string>();
+const expandedJsonCards = new Set<string>();
 
 const subtitleEl = document.getElementById('subtitle')!;
 const kpiRowEl = document.getElementById('kpiRow')!;
@@ -89,8 +90,6 @@ const cardsEl = document.getElementById('cards')!;
 const cfgPathEl = document.getElementById('cfgPath')!;
 const refreshBtn = document.getElementById('refreshBtn') as HTMLButtonElement;
 const toastEl = document.getElementById('toast')!;
-
-const ToggleAuxPaneResultSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 
 function showToast(msg: string, isError = false) {
   toastEl.textContent = msg;
@@ -177,24 +176,29 @@ function actionLabel(action?: string): string {
   }
 }
 
-async function openSidecarFile(uri: string) {
-  if (!uri) {
-    showToast('未找到对应的 sidecar.json 路径', true);
-    return;
-  }
+async function copyText(text: string, label = '路径') {
+  if (!text) return;
   try {
-    const res = await app.request(
-      {
-        method: 'com.google.antigravity/toggle-aux-pane',
-        params: { tabType: 'fileView', uri },
-      },
-      ToggleAuxPaneResultSchema,
-    );
-    if (res?.isError) {
-      showToast('无法在侧边栏打开文件', true);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      showToast(`已复制${label}`);
+      return;
     }
   } catch {
-    showToast('当前宿主不支持侧边栏打开文件', true);
+    // fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast(`已复制${label}`);
+  } catch {
+    showToast(`复制${label}失败`, true);
   }
 }
 
@@ -641,17 +645,54 @@ function render(state: AppState) {
     };
     leftActions.appendChild(toggleDrawerBtn);
 
-    if (item.sidecar_uri) {
-      const openFileBtn = document.createElement('button');
-      openFileBtn.type = 'button';
-      openFileBtn.className = 'btn btn-sm';
-      openFileBtn.textContent = '打开 sidecar.json';
-      openFileBtn.onclick = () => void openSidecarFile(item.sidecar_uri);
-      leftActions.appendChild(openFileBtn);
+    const jsonBoxEl = document.createElement('div');
+    jsonBoxEl.className = 'drawer';
+    const isJsonExpanded = expandedJsonCards.has(item.id);
+    jsonBoxEl.style.display = isJsonExpanded ? 'flex' : 'none';
+
+    if (item.sidecar_json) {
+      const toggleJsonBtn = document.createElement('button');
+      toggleJsonBtn.type = 'button';
+      toggleJsonBtn.className = 'btn btn-sm';
+      toggleJsonBtn.textContent = isJsonExpanded ? '收起 sidecar.json ▲' : '查看 sidecar.json';
+      toggleJsonBtn.onclick = () => {
+        if (expandedJsonCards.has(item.id)) {
+          expandedJsonCards.delete(item.id);
+          jsonBoxEl.style.display = 'none';
+          toggleJsonBtn.textContent = '查看 sidecar.json';
+        } else {
+          expandedJsonCards.add(item.id);
+          jsonBoxEl.style.display = 'flex';
+          toggleJsonBtn.textContent = '收起 sidecar.json ▲';
+        }
+      };
+      leftActions.appendChild(toggleJsonBtn);
+    }
+
+    if (item.sidecar_path) {
+      const copyPathBtn = document.createElement('button');
+      copyPathBtn.type = 'button';
+      copyPathBtn.className = 'btn btn-sm';
+      copyPathBtn.textContent = '复制配置路径';
+      copyPathBtn.onclick = () => void copyText(item.sidecar_path, '配置路径');
+      leftActions.appendChild(copyPathBtn);
     }
 
     actionBar.appendChild(leftActions);
     controls.appendChild(actionBar);
+
+    if (item.sidecar_json) {
+      const jHead = document.createElement('div');
+      jHead.className = 'drawer-section-title';
+      jHead.textContent = item.sidecar_path || 'sidecar.json';
+      jsonBoxEl.appendChild(jHead);
+      const jPre = document.createElement('div');
+      jPre.className = 'prompt-box';
+      jPre.style.maxHeight = '280px';
+      jPre.textContent = item.sidecar_json;
+      jsonBoxEl.appendChild(jPre);
+      controls.appendChild(jsonBoxEl);
+    }
 
     // Build drawer contents: recent history + permissions + prompt preview
     const histSec = document.createElement('div');
