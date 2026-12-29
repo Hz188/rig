@@ -6,11 +6,11 @@
 
 双路线协同（**CLI 给 Agent 定时调用，主界面左侧导航栏独立页面给人工巡检与一键运维**，共享 `~/.gemini/config/agy-automation.json` 配置与 `~/.gemini/config/agy-automation-state.json` 运行账本）：
 
-1. **`agy-automation ls`**：一眼列出所有定时自动化任务，展示编号 `#`、启用状态、实时运行状态（通过本地 Language Server `GetSidecars` RPC 获取；离线终端下自动优雅降级）、Cron 调度、`--reuse-conversation` 状态及会话轮换策略。
+1. **`agy-automation ls` / `agy-automation model`**：一眼列出所有定时自动化任务，展示编号 `#`、启用状态、实时运行状态、**执行模型（`MODEL`）**、Cron 调度、`--reuse-conversation` 状态及会话轮换策略；支持用 `agy-automation model <task> <model|default>` 快捷查看或切换 `sidecar.json` 中的 `--model` 参数。
 2. **`agy-automation status / set / remove / run`**：为开启 `--reuse-conversation` 的定时任务提供**按周期自动归档 + 自动打日期窗口标题 + 自动记账**能力。每次运行自动将时间戳、活跃会话 ID/标题、存活天数与最近 10 次记录写入 `agy-automation-state.json`；当命中归档条件且目标为正在运行中的当前会话时，自动通过脱离会话组的后台守护进程轮询 `GetConversation` 等待本轮回复完全结束（`RUN_STATE_IDLE` 稳定后）再执行归档，避免半路中断当前 Agent 执行（如需强行立刻同步归档可加 `--immediate`）。
 3. **Antigravity 主界面独立插件页（`mcp-app/`，`global` 一阶入口，Master-Detail 双栏工作台）**：
-   - 左侧清爽任务列表（状态点 + 调度摘要 + 2px 周期进度条，支持 `↑/↓` 切换）；顶部极简概览与「全局设置」弹窗；
-   - 右侧 Inspector 三段式分层：**「轮换策略」**（统一显式保存 + `⌘S` 快捷键 + 实时标题预览 + 高级选项）、**「运行账本」**（最近 10 次记录 + 原因码中文语义化 + 点击复制会话 ID）、**「配置与权限」**（健康检查告警 + 一键复制 `dry-run` / `--force` 命令 + 权限白名单 + `sidecar.json` 查看）。
+   - 左侧清爽任务列表（状态点 + 模型短标签 + 调度摘要 + 2px 周期进度条，支持 `↑/↓` 切换）；顶部极简概览与「全局设置」弹窗；
+   - 右侧 Inspector 三段式分层：**「轮换策略」**（**执行模型快捷切换** + 归档周期 + 实时标题预览 + 高级选项 + 统一显式保存与 `⌘S`）、**「运行账本」**（最近 10 次记录 + 原因码中文语义化 + 点击复制会话 ID）、**「配置与权限」**（健康检查告警 + 一键复制 `dry-run` / `--force` 命令 + 权限白名单 + 右侧分栏高亮查看 `sidecar.json`）。
 
 ## 目录结构
 
@@ -84,6 +84,11 @@ agy-automation run 1 --dry-run --json
 
 # 立即强制归档当前会话，使下一次定时触发新开会话
 agy-automation run 1 --force
+
+# 查看或切换某条定时任务的执行模型（写回 sidecar.json 的 --model 参数）
+agy-automation model 0                          # 查看当前模型
+agy-automation model radar gemini-4-neon-high   # 切换到指定模型 ID
+agy-automation model inbox default              # 清空 --model，恢复默认 flash
 
 # 移除某条任务的轮换策略
 agy-automation remove 1

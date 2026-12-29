@@ -442,6 +442,33 @@
       color: var(--danger);
       border-color: transparent;
     }
+    .pill-model {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .pill-model:hover {
+      border-color: var(--accent);
+    }
+    .model-presets {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .task-row-model {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--fg-2);
+      background: color-mix(in srgb, var(--bg-3) 85%, transparent);
+      padding: 0 5px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
 
     /* Live Cycle Strip inside Header */
     .cycle-overview {
@@ -1102,7 +1129,7 @@
         min-width: 0;
         align-items: flex-start;
       }
-      .custom-days-row {
+      .custom-days-row, .model-presets {
         justify-content: flex-start;
       }
     }

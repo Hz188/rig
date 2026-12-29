@@ -35,8 +35,57 @@ DEFAULT_ARCHIVE_POLL = 1.5
 DEFAULT_IDLE_SETTLE = 2.0
 MAX_HISTORY_ITEMS = 10
 DAYS_RE = re.compile(r"^([1-9][0-9]*)d$")
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
 INDEX_RE = re.compile(r"^[#@]?([0-9]+)$")
+
+
+def extract_model_from_args(s_args: list[Any]) -> str:
+    if not s_args:
+        return ""
+    try:
+        start = s_args.index("new-conversation") + 1
+    except ValueError:
+        start = 0
+    end = s_args.index("--") if "--" in s_args else len(s_args)
+    i = start
+    while i < end:
+        tok = str(s_args[i])
+        if tok.startswith("--model="):
+            return tok.split("=", 1)[1].strip()
+        if tok == "--model" and i + 1 < end:
+            return str(s_args[i + 1]).strip()
+        i += 1
+    return ""
+
+
+def apply_model_to_args(s_args: list[Any], model: str) -> list[Any]:
+    if "agentapi" not in s_args or "new-conversation" not in s_args:
+        raise ValueError("Target sidecar does not use 'agentapi new-conversation'; cannot edit --model safely.")
+    norm = model.strip()
+    if norm.lower() == "default":
+        norm = ""
+    if norm and not MODEL_ID_RE.match(norm):
+        raise ValueError(f"Invalid model ID {model!r}. Allowed: letters, digits, '.', '_', '-'.")
+    nc_idx = s_args.index("new-conversation")
+    sep_idx = s_args.index("--") if "--" in s_args else len(s_args)
+    prefix = list(s_args[: nc_idx + 1])
+    middle: list[Any] = []
+    i = nc_idx + 1
+    while i < sep_idx:
+        tok = str(s_args[i])
+        if tok.startswith("--model="):
+            i += 1
+            continue
+        if tok == "--model" and i + 1 < sep_idx:
+            i += 2
+            continue
+        middle.append(s_args[i])
+        i += 1
+    suffix = list(s_args[sep_idx:])
+    if norm:
+        middle.append(f"--model={norm}")
+    return prefix + middle + suffix
 
 
 def list_known_task_ids(sidecars_dir: Path, cfg: dict[str, Any]) -> list[str]:
@@ -579,6 +628,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
                         "builtin": "invalid",
                         "display_name": f"(parse error: {exc})",
                         "schedule": "-",
+                        "model": "",
                         "reuse_conversation": False,
                         "enabled": None,
                         "status": "invalid_json",
@@ -596,6 +646,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
             s_args = raw.get("args") or []
             schedule = s_args[0] if (builtin == "schedule" and s_args) else "-"
             reuse = "--reuse-conversation" in s_args
+            model_val = extract_model_from_args(s_args)
 
             live = live_map.get(sid) if live_map is not None else None
             if live is not None:
@@ -628,6 +679,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
                     "display_name": raw.get("display_name") or sid,
                     "description": raw.get("description") or "",
                     "schedule": schedule,
+                    "model": model_val,
                     "reuse_conversation": reuse,
                     "enabled": enabled,
                     "status": status,
@@ -652,6 +704,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
                     "display_name": sid,
                     "description": "",
                     "schedule": "-",
+                    "model": "",
                     "reuse_conversation": False,
                     "enabled": enabled,
                     "status": STATUS_SHORT.get(raw_status, raw_status or "unknown"),
@@ -685,19 +738,21 @@ def cmd_ls(args: argparse.Namespace) -> int:
         idx_str = "-" if it.get("index") is None else str(it["index"])
         en_str = "?" if it["enabled"] is None else ("on" if it["enabled"] else "off")
         reuse_str = "yes" if it["reuse_conversation"] else "no"
+        model_str = it.get("model") or "flash(default)"
         rows.append(
             [
                 idx_str,
                 it["id"],
                 en_str,
                 it["status"],
+                model_str,
                 it["schedule"],
                 reuse_str,
                 it["rotate"],
                 it["display_name"],
             ]
         )
-    print(format_table(["#", "ID", "ENABLED", "STATUS", "SCHEDULE", "REUSE", "ROTATE", "NAME"], rows))
+    print(format_table(["#", "ID", "ENABLED", "STATUS", "MODEL", "SCHEDULE", "REUSE", "ROTATE", "NAME"], rows))
     if live_map is None:
         print("\nNote: live status unavailable outside an active Antigravity agent session (ANTIGRAVITY_CSRF_TOKEN not set).")
     return 0
@@ -978,6 +1033,28 @@ def cmd_rotate_set(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_model(args: argparse.Namespace) -> int:
+    sidecars_dir = get_sidecars_dir(args.sidecars_dir)
+    cfg = load_config(get_config_path(args.config))
+    task_id, task_idx = resolve_task_selector(args.task, sidecars_dir, cfg, allow_new=False)
+    sidecar_file = sidecars_dir / task_id / "sidecar.json"
+    if not sidecar_file.is_file():
+        raise FileNotFoundError(f"sidecar.json not found for {task_id!r}: {sidecar_file}")
+    raw = json.loads(sidecar_file.read_text(encoding="utf-8"))
+    s_args = raw.get("args") or []
+    idx_tag = f"[{task_idx}] " if task_idx is not None else ""
+    if args.model is None:
+        cur = extract_model_from_args(s_args)
+        print(f"{idx_tag}{task_id}: {cur or 'default (flash)'}")
+        return 0
+    new_args = apply_model_to_args(s_args, args.model)
+    raw["args"] = new_args
+    save_config(sidecar_file, raw)
+    saved = extract_model_from_args(new_args)
+    print(f"Updated model for {idx_tag}{task_id} -> {saved or 'default (flash)'} in {sidecar_file}")
+    return 0
+
+
 def cmd_rotate_remove(args: argparse.Namespace) -> int:
     cfg_path = get_config_path(args.config)
     sidecars_dir = get_sidecars_dir(args.sidecars_dir)
@@ -1023,6 +1100,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_set.add_argument("--run-interval-days", type=int, help="Days between runs (e.g. 7 for weekly jobs)")
     p_set.add_argument("--tz", help="Optional per-task IANA timezone")
     p_set.set_defaults(func=cmd_rotate_set)
+
+    # model
+    p_model = sub.add_parser("model", help="Show or update a scheduled automation's --model flag in sidecar.json.")
+    p_model.add_argument("task", help="Task index (e.g. 0, #1), unique substring, or full ID")
+    p_model.add_argument("model", nargs="?", help="Model tier/ID (e.g. flash_lite, flash, pro, gemini-4-neon-high) or 'default' to clear")
+    p_model.set_defaults(func=cmd_model)
 
     # remove
     p_rm = sub.add_parser("remove", help="Remove a task from rotation config (accepts index, substring, or full ID).")

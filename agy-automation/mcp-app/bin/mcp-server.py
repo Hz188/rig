@@ -30,6 +30,7 @@ DEFAULT_CLI_PATH = Path.home() / ".local" / "bin" / "agy-automation"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 DEFAULT_EVERY = "weekly"
 DAYS_RE = re.compile(r"^([1-9][0-9]*)d$")
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_HTML_PATH = PLUGIN_ROOT / "dist" / "app.html"
@@ -144,6 +145,98 @@ def extract_prompt_text(s_args: List[Any]) -> str:
         if idx + 1 < len(s_args):
             return str(s_args[idx + 1])
     return ""
+
+
+def supports_model_flag(s_args: List[Any]) -> bool:
+    return "agentapi" in s_args and "new-conversation" in s_args
+
+
+def extract_model_from_args(s_args: List[Any]) -> str:
+    if not s_args:
+        return ""
+    try:
+        start = s_args.index("new-conversation") + 1
+    except ValueError:
+        start = 0
+    end = s_args.index("--") if "--" in s_args else len(s_args)
+    i = start
+    while i < end:
+        tok = str(s_args[i])
+        if tok.startswith("--model="):
+            return tok.split("=", 1)[1].strip()
+        if tok == "--model" and i + 1 < end:
+            return str(s_args[i + 1]).strip()
+        i += 1
+    return ""
+
+
+def format_model_short(model: str) -> str:
+    m = (model or "").strip()
+    if not m:
+        return "flash(默认)"
+    if m.startswith("gemini-4-"):
+        return m[len("gemini-4-"):]
+    if m.startswith("gemini-"):
+        return m[len("gemini-"):]
+    return m
+
+
+def normalize_model_value(model: str) -> str:
+    val = (model or "").strip()
+    if not val or val.lower() == "default":
+        return ""
+    if not MODEL_ID_RE.match(val):
+        raise ValueError(f"无效模型 ID {model!r}：仅允许字母、数字、点、下划线与短横线。")
+    return val
+
+
+def apply_model_to_args(s_args: List[Any], model: str) -> List[Any]:
+    if not supports_model_flag(s_args):
+        raise ValueError("该任务不是标准 agentapi new-conversation 调度，不支持直接修改 --model。")
+    norm = normalize_model_value(model)
+    nc_idx = s_args.index("new-conversation")
+    sep_idx = s_args.index("--") if "--" in s_args else len(s_args)
+
+    prefix = list(s_args[: nc_idx + 1])
+    middle: List[Any] = []
+    i = nc_idx + 1
+    while i < sep_idx:
+        tok = str(s_args[i])
+        if tok.startswith("--model="):
+            i += 1
+            continue
+        if tok == "--model" and i + 1 < sep_idx:
+            i += 2
+            continue
+        middle.append(s_args[i])
+        i += 1
+    suffix = list(s_args[sep_idx:])
+
+    if norm:
+        middle.append(f"--model={norm}")
+    return prefix + middle + suffix
+
+
+def update_sidecar_model(task_id: str, model: str) -> str:
+    if not task_id or "/" in task_id or "\\" in task_id or task_id in (".", ".."):
+        raise ValueError(f"无效任务 ID: {task_id!r}")
+    sidecar_file = get_sidecars_dir() / task_id / "sidecar.json"
+    if not sidecar_file.is_file():
+        raise ValueError(f"未找到任务 {task_id!r} 的 sidecar.json。")
+    raw = json.loads(sidecar_file.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("sidecar.json 格式无效。")
+    s_args = raw.get("args")
+    if not isinstance(s_args, list):
+        raise ValueError("sidecar.json 缺少有效的 args 数组。")
+    norm = normalize_model_value(model)
+    raw["args"] = apply_model_to_args(s_args, norm)
+    tmp = sidecar_file.with_suffix(".json.tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(raw, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    tmp.replace(sidecar_file)
+    return norm
 
 
 def get_sidecars_dir() -> Path:
@@ -279,6 +372,9 @@ def build_state() -> Dict[str, Any]:
                     "schedule_human": "-",
                     "schedule_short": "-",
                     "reuse_conversation": False,
+                    "model": "",
+                    "model_short": "flash(默认)",
+                    "can_edit_model": False,
                     "has_sidecar": True,
                     "has_cli_grant": False,
                     "sidecar_path": str(sc_file),
@@ -293,6 +389,8 @@ def build_state() -> Dict[str, Any]:
             s_args = raw.get("args") or []
             schedule = s_args[0] if s_args else "-"
             reuse = "--reuse-conversation" in s_args
+            model_val = extract_model_from_args(s_args)
+            can_edit_model = supports_model_flag(s_args)
             grants = [str(g) for g in ((raw.get("agent_permissions") or {}).get("access_grants") or [])]
             has_cli_grant = any("agy-automation" in g for g in grants)
             prompt_full = extract_prompt_text(s_args)
@@ -305,6 +403,9 @@ def build_state() -> Dict[str, Any]:
                 "schedule_human": format_cron_human(schedule, include_tz=True),
                 "schedule_short": format_cron_human(schedule, include_tz=False),
                 "reuse_conversation": reuse,
+                "model": model_val,
+                "model_short": format_model_short(model_val),
+                "can_edit_model": can_edit_model,
                 "has_sidecar": True,
                 "has_cli_grant": has_cli_grant,
                 "sidecar_path": str(sc_file),
@@ -327,6 +428,9 @@ def build_state() -> Dict[str, Any]:
                 "schedule_human": "未发现对应 sidecar",
                 "schedule_short": "未配置",
                 "reuse_conversation": False,
+                "model": "",
+                "model_short": "flash(默认)",
+                "can_edit_model": False,
                 "has_sidecar": False,
                 "has_cli_grant": False,
                 "sidecar_path": "",
@@ -443,9 +547,25 @@ def tool_app_set_rotation(args: Dict[str, Any]) -> Dict[str, Any]:
 
     tasks[task] = entry
     save_config(cfg)
+    model_note = ""
+    if "model" in args and args["model"] is not None:
+        saved_model = update_sidecar_model(task, str(args["model"]))
+        model_note = f"，模型已更新为 {saved_model or '默认 (flash)'}"
     state = build_state()
     return {
-        "content": [{"type": "text", "text": f"已更新 {task} 轮换策略为 {every}。"}],
+        "content": [{"type": "text", "text": f"已更新 {task} 轮换策略为 {every}{model_note}。"}],
+        "structuredContent": state,
+    }
+
+
+def tool_app_set_model(args: Dict[str, Any]) -> Dict[str, Any]:
+    task = str(args.get("task") or "").strip()
+    if not task:
+        raise ValueError("缺少 task 参数。")
+    saved_model = update_sidecar_model(task, str(args.get("model") or ""))
+    state = build_state()
+    return {
+        "content": [{"type": "text", "text": f"已更新 {task} 执行模型为 {saved_model or '默认 (flash)'}。"}],
         "structuredContent": state,
     }
 
@@ -523,8 +643,24 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "title_prefix": {"type": "string"},
                 "run_interval_days": {"type": "integer", "minimum": 1},
                 "timezone": {"type": "string"},
+                "model": {"type": "string"},
             },
             "required": ["task", "every"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_set_model",
+        "title": "Save Automation Model",
+        "description": "Update a scheduled sidecar's --model flag in sidecar.json.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string"},
+                "model": {"type": "string"},
+            },
+            "required": ["task", "model"],
             "additionalProperties": False,
         },
         "_meta": {"ui": {"visibility": ["app"]}},
@@ -563,6 +699,7 @@ TOOL_HANDLERS = {
     "open_automations": tool_open_automations,
     "app_list_automations": tool_open_automations,
     "app_set_rotation": tool_app_set_rotation,
+    "app_set_model": tool_app_set_model,
     "app_remove_rotation": tool_app_remove_rotation,
     "app_set_defaults": tool_app_set_defaults,
 }

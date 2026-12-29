@@ -43,6 +43,9 @@ interface AutomationItem {
   schedule_human: string;
   schedule_short?: string;
   reuse_conversation: boolean;
+  model?: string;
+  model_short?: string;
+  can_edit_model?: boolean;
   has_sidecar: boolean;
   has_cli_grant: boolean;
   sidecar_path: string;
@@ -87,7 +90,18 @@ interface TaskDraft {
   titlePrefix: string;
   runIntervalDays: number;
   timezone: string;
+  model: string;
 }
+
+const MODEL_PRESETS: Array<{ value: string; label: string }> = [
+  { value: '', label: '默认 (flash)' },
+  { value: 'flash_lite', label: 'flash_lite' },
+  { value: 'pro', label: 'pro' },
+  { value: 'gemini-4-neon-high', label: 'neon-high' },
+  { value: 'gemini-4-neon-medium', label: 'neon-medium' },
+  { value: 'gemini-4-carbon-high', label: 'carbon-high' },
+  { value: 'gemini-4-hydrogen-high', label: 'hydrogen-high' },
+];
 
 const app = new App({ name: 'agy-automation', version: '0.3.0' }, {});
 let currentState: AppState | null = null;
@@ -309,6 +323,7 @@ function makeDefaultDraft(item: AutomationItem, globalTz: string): TaskDraft {
     titlePrefix: item.title_prefix || '',
     runIntervalDays: item.run_interval_days || 1,
     timezone: item.timezone && item.timezone !== globalTz ? item.timezone : '',
+    model: item.model || '',
   };
 }
 
@@ -321,7 +336,7 @@ function getDraft(item: AutomationItem): TaskDraft {
   return fresh;
 }
 
-function isTaskDirty(item: AutomationItem): boolean {
+function isRotationDirty(item: AutomationItem): boolean {
   const d = drafts.get(item.id);
   if (!d || !currentState) return false;
   const base = makeDefaultDraft(item, currentState.timezone);
@@ -337,9 +352,22 @@ function isTaskDirty(item: AutomationItem): boolean {
   );
 }
 
+function isModelDirty(item: AutomationItem): boolean {
+  if (!item.can_edit_model) return false;
+  const d = drafts.get(item.id);
+  if (!d) return false;
+  return d.model.trim() !== (item.model || '').trim();
+}
+
+function isTaskDirty(item: AutomationItem): boolean {
+  return isRotationDirty(item) || isModelDirty(item);
+}
+
 async function saveCurrentTask(item: AutomationItem) {
   if (busy || !currentState) return;
   const d = getDraft(item);
+  const rotDirty = isRotationDirty(item);
+  const modelDirty = isModelDirty(item);
   if (d.mode === 'days' && (!Number.isFinite(d.customDays) || d.customDays < 1)) {
     showToast('自定义天数必须为正整数', true);
     return;
@@ -348,16 +376,31 @@ async function saveCurrentTask(item: AutomationItem) {
   busy = true;
   refreshBtn.disabled = true;
   try {
-    const res = await app.callServerTool({
-      name: 'app_set_rotation',
-      arguments: {
+    let res;
+    if (!rotDirty && modelDirty) {
+      res = await app.callServerTool({
+        name: 'app_set_model',
+        arguments: {
+          task: item.id,
+          model: d.model.trim(),
+        },
+      });
+    } else {
+      const payload: Record<string, unknown> = {
         task: item.id,
         every: targetEvery,
         title_prefix: d.titlePrefix.trim(),
         run_interval_days: Math.max(1, Math.round(d.runIntervalDays)),
         timezone: d.timezone.trim(),
-      },
-    });
+      };
+      if (modelDirty) {
+        payload.model = d.model.trim();
+      }
+      res = await app.callServerTool({
+        name: 'app_set_rotation',
+        arguments: payload,
+      });
+    }
     if (res.isError) {
       const errText = res.content?.[0] && 'text' in res.content[0] ? res.content[0].text : '保存失败';
       showToast(errText, true);
@@ -367,7 +410,13 @@ async function saveCurrentTask(item: AutomationItem) {
     if (res.structuredContent) {
       render(res.structuredContent as unknown as AppState);
     }
-    showToast(`已保存 ${item.display_name}（${targetEvery}）`);
+    if (!rotDirty && modelDirty) {
+      showToast(`已切换 ${item.display_name} 模型 → ${d.model.trim() || '默认 (flash)'}`);
+    } else if (modelDirty) {
+      showToast(`已保存 ${item.display_name}（${targetEvery} · ${d.model.trim() || 'flash'}）`);
+    } else {
+      showToast(`已保存 ${item.display_name}（${targetEvery}）`);
+    }
   } catch (err) {
     showToast(`保存失败: ${String(err)}`, true);
   } finally {
@@ -661,10 +710,25 @@ function renderMasterList(state: AppState) {
     const line2 = document.createElement('div');
     line2.className = 'task-row-line2';
 
+    const schedGroup = document.createElement('span');
+    schedGroup.style.display = 'inline-flex';
+    schedGroup.style.alignItems = 'center';
+    schedGroup.style.gap = '6px';
+    schedGroup.style.minWidth = '0';
+
     const schedEl = document.createElement('span');
     schedEl.className = 'task-row-sched';
     schedEl.textContent = item.schedule_short || item.schedule_human;
-    line2.appendChild(schedEl);
+    schedGroup.appendChild(schedEl);
+
+    if (item.has_sidecar) {
+      const mEl = document.createElement('span');
+      mEl.className = 'task-row-model';
+      mEl.title = `当前模型: ${item.model || 'flash (默认)'}`;
+      mEl.textContent = item.model_short || 'flash(默认)';
+      schedGroup.appendChild(mEl);
+    }
+    line2.appendChild(schedGroup);
 
     const progEl = document.createElement('span');
     progEl.className = 'task-row-prog-text';
@@ -747,6 +811,21 @@ function renderDetailPane(state: AppState) {
   reusePill.className = `pill ${item.reuse_conversation ? 'pill-ok' : 'pill-warn'}`;
   reusePill.textContent = item.reuse_conversation ? '复用会话' : '每次新建';
   metaRow.appendChild(reusePill);
+
+  if (item.has_sidecar) {
+    const modelPill = document.createElement('button');
+    modelPill.type = 'button';
+    modelPill.className = 'pill pill-model';
+    modelPill.title = '点击切换到「轮换策略」修改执行模型';
+    modelPill.textContent = `✦ ${item.model || 'flash (默认)'}`;
+    modelPill.onclick = () => {
+      activeTab = 'policy';
+      renderDetailPane(state);
+      const input = detailPaneEl.querySelector<HTMLInputElement>('#modelIdInput');
+      if (input) input.focus();
+    };
+    metaRow.appendChild(modelPill);
+  }
 
   if (item.has_sidecar && !item.has_cli_grant) {
     const grantPill = document.createElement('span');
@@ -926,6 +1005,81 @@ function renderPolicyTab(container: HTMLElement, item: AutomationItem, state: Ap
   // Unified full-width Linear settings panel
   const panel = document.createElement('div');
   panel.className = 'settings-panel';
+
+  // Row 0: Execution Model (sidecar.json --model)
+  const rowModel = document.createElement('div');
+  rowModel.className = 'setting-row';
+
+  const infoModel = document.createElement('div');
+  infoModel.className = 'setting-info';
+  infoModel.innerHTML = `
+    <div class="section-title">执行模型</div>
+    <div class="section-desc">直接读写 sidecar.json 中的 <span class="mono">--model</span> 参数，保存后约 10 秒内由 Antigravity 自动热重载生效。</div>
+  `;
+
+  const ctrlModel = document.createElement('div');
+  ctrlModel.className = 'setting-control';
+
+  if (item.can_edit_model) {
+    const presetBar = document.createElement('div');
+    presetBar.className = 'model-presets';
+
+    const modelInput = document.createElement('input');
+    modelInput.id = 'modelIdInput';
+    modelInput.type = 'text';
+    modelInput.className = 'text-input mono';
+    modelInput.placeholder = '留空使用默认 flash，或输入模型 ID（如 gemini-4-neon-xhigh）';
+    modelInput.value = draft.model;
+
+    const presetBtns: Array<{ value: string; el: HTMLButtonElement }> = [];
+    const syncModelChips = () => {
+      const cur = draft.model.trim();
+      for (const pb of presetBtns) {
+        pb.el.classList.toggle('active', pb.value === cur);
+      }
+    };
+
+    for (const p of MODEL_PRESETS) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip';
+      chip.textContent = p.label;
+      chip.title = p.value || '省略 --model，使用 Antigravity 默认 flash 档位';
+      chip.onclick = () => {
+        draft.model = p.value;
+        modelInput.value = p.value;
+        syncModelChips();
+        syncDirtyIndicators();
+      };
+      presetBtns.push({ value: p.value, el: chip });
+      presetBar.appendChild(chip);
+    }
+
+    modelInput.oninput = () => {
+      draft.model = modelInput.value;
+      syncModelChips();
+      syncDirtyIndicators();
+    };
+
+    const modelInner = document.createElement('div');
+    modelInner.className = 'setting-control-wide';
+    modelInner.appendChild(presetBar);
+    modelInner.appendChild(modelInput);
+    ctrlModel.appendChild(modelInner);
+    syncModelChips();
+  } else {
+    const noEdit = document.createElement('div');
+    noEdit.style.fontSize = '12px';
+    noEdit.style.color = 'var(--fg-3)';
+    noEdit.textContent = item.has_sidecar
+      ? '当前任务不是标准 agentapi new-conversation 调度，不支持直接注入 --model。'
+      : '未发现对应的 sidecar.json。';
+    ctrlModel.appendChild(noEdit);
+  }
+
+  rowModel.appendChild(infoModel);
+  rowModel.appendChild(ctrlModel);
+  panel.appendChild(rowModel);
 
   // Row 1: Cadence
   const rowCadence = document.createElement('div');
