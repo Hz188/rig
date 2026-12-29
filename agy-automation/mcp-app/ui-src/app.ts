@@ -164,6 +164,10 @@ function actionLabel(action?: string): string {
   switch (action) {
     case 'archived':
       return '已归档';
+    case 'archive_pending':
+      return '待结束归档';
+    case 'archive_timeout':
+      return '等待空闲超时';
     case 'titled':
       return '已更新标题';
     case 'kept':

@@ -7,7 +7,7 @@
 双路线协同（**CLI 给 Agent 定时调用，右侧 `aux_pane` UI 给人工巡检与一键运维**，共享 `~/.gemini/config/agy-automation.json` 配置与 `~/.gemini/config/agy-automation-state.json` 运行账本）：
 
 1. **`agy-automation ls`**：一眼列出所有定时自动化任务，展示编号 `#`、启用状态、实时运行状态（通过本地 Language Server `GetSidecars` RPC 获取；离线终端下自动优雅降级）、Cron 调度、`--reuse-conversation` 状态及会话轮换策略。
-2. **`agy-automation status / set / remove / run`**：为开启 `--reuse-conversation` 的定时任务提供**按周期自动归档 + 自动打日期窗口标题 + 自动记账**能力。每次运行自动将时间戳、活跃会话 ID/标题、存活天数与最近 10 次记录写入 `agy-automation-state.json`。
+2. **`agy-automation status / set / remove / run`**：为开启 `--reuse-conversation` 的定时任务提供**按周期自动归档 + 自动打日期窗口标题 + 自动记账**能力。每次运行自动将时间戳、活跃会话 ID/标题、存活天数与最近 10 次记录写入 `agy-automation-state.json`；当命中归档条件且目标为正在运行中的当前会话时，自动通过脱离会话组的后台守护进程轮询 `GetConversation` 等待本轮回复完全结束（`RUN_STATE_IDLE` 稳定后）再执行归档，避免半路中断当前 Agent 执行（如需强行立刻同步归档可加 `--immediate`）。
 3. **Antigravity 右侧辅助栏小组件（`mcp-app/`，全部纯直调接口，零对话消息打扰）**：
    - 一键切换归档周期（`每周 / 每月 / 每 N 天 / 暂停`）、编辑标题前缀并实时预览；
    - 展示每个任务的最近运行状态、活跃会话标题与周期进度条；

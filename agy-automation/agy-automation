@@ -16,7 +16,9 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -28,6 +30,9 @@ DEFAULT_STATE_PATH = Path.home() / ".gemini" / "config" / "agy-automation-state.
 DEFAULT_SIDECARS_DIR = Path.home() / ".gemini" / "config" / "sidecars"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 DEFAULT_EVERY = "weekly"
+DEFAULT_ARCHIVE_TIMEOUT = 300.0
+DEFAULT_ARCHIVE_POLL = 1.5
+DEFAULT_IDLE_SETTLE = 2.0
 MAX_HISTORY_ITEMS = 10
 DAYS_RE = re.compile(r"^([1-9][0-9]*)d$")
 
@@ -174,6 +179,7 @@ def record_run_state(
     create_date: str,
     age_days: int,
     every: str,
+    replace_pending: bool = False,
 ) -> None:
     if state_path.exists():
         try:
@@ -197,7 +203,16 @@ def record_run_state(
         "age_days": age_days,
         "every": every,
     }
-    history = [entry] + history[: MAX_HISTORY_ITEMS - 1]
+    if (
+        replace_pending
+        and history
+        and isinstance(history[0], dict)
+        and history[0].get("action") == "archive_pending"
+        and history[0].get("conversation_id") == conversation_id
+    ):
+        history = [entry] + history[1:MAX_HISTORY_ITEMS]
+    else:
+        history = [entry] + history[: MAX_HISTORY_ITEMS - 1]
     tasks[task_id] = {
         "last_run_at": run_at,
         "last_action": action,
@@ -211,6 +226,174 @@ def record_run_state(
         "history": history,
     }
     save_config(state_path, state)
+
+
+def spawn_deferred_archiver(
+    *,
+    cfg_path: Path,
+    state_path: Path,
+    sidecars_dir: Path,
+    task_id: str | None,
+    conv_id: str,
+    ls_addr: str,
+    reason: str,
+    every: str,
+    create_date: str,
+    age_days: int,
+    tz_name: str,
+    title: str | None,
+    timeout: float,
+    poll: float,
+    settle: float = DEFAULT_IDLE_SETTLE,
+) -> int:
+    """Launch a detached child process that archives conv_id once its runState becomes IDLE."""
+    script_path = str(Path(__file__).resolve())
+    cmd = [
+        sys.executable,
+        script_path,
+        "--config",
+        str(cfg_path),
+        "--state",
+        str(state_path),
+        "--sidecars-dir",
+        str(sidecars_dir),
+        "_wait-archive",
+        "--conversation-id",
+        conv_id,
+        "--ls-addr",
+        ls_addr,
+        "--reason",
+        reason,
+        "--every",
+        every,
+        "--create-date",
+        create_date,
+        "--age-days",
+        str(age_days),
+        "--tz",
+        tz_name,
+        "--timeout",
+        str(timeout),
+        "--poll",
+        str(poll),
+        "--settle",
+        str(settle),
+    ]
+    if task_id:
+        cmd.extend(["--task", task_id])
+    if title:
+        cmd.extend(["--title", title])
+
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+    return proc.pid
+
+
+def cmd_wait_archive(args: argparse.Namespace) -> int:
+    """Internal worker: wait until conversation settles in RUN_STATE_IDLE, then archive it."""
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
+    ls_addr = args.ls_addr or os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "localhost:5387"
+    conv_id = args.conversation_id
+    state_path = get_state_path(args.state)
+    tz = ZoneInfo(args.tz or DEFAULT_TIMEZONE)
+    timeout = max(1.0, float(args.timeout))
+    poll = max(0.2, float(args.poll))
+    settle = max(0.0, float(args.settle))
+
+    if not conv_id or not csrf:
+        return 1
+
+    deadline = time.monotonic() + timeout
+    idle_since: float | None = None
+    final_title = args.title or None
+
+    while True:
+        try:
+            conv = call_conversation_service("GetConversation", {"conversationId": conv_id}, ls_addr, csrf)
+            annotations = conv.get("annotations") or {}
+            state_obj = conv.get("state") or {}
+            run_state = state_obj.get("runState", "")
+            if annotations.get("title"):
+                final_title = annotations.get("title")
+
+            if annotations.get("archived"):
+                if args.task:
+                    now_dt = datetime.datetime.now(tz)
+                    record_run_state(
+                        state_path=state_path,
+                        task_id=args.task,
+                        run_at=now_dt.isoformat(timespec="seconds"),
+                        action="archived",
+                        reason=args.reason,
+                        conversation_id=conv_id,
+                        conversation_title=final_title,
+                        conversation_archived=True,
+                        create_date=args.create_date,
+                        age_days=int(args.age_days),
+                        every=args.every,
+                        replace_pending=True,
+                    )
+                return 0
+
+            now_mono = time.monotonic()
+            if run_state == "RUN_STATE_IDLE":
+                if idle_since is None:
+                    idle_since = now_mono
+                if (now_mono - idle_since) >= settle:
+                    call_conversation_service(
+                        "UpdateConversation",
+                        {"conversationId": conv_id, "annotations": {"archived": True}},
+                        ls_addr,
+                        csrf,
+                    )
+                    if args.task:
+                        now_dt = datetime.datetime.now(tz)
+                        record_run_state(
+                            state_path=state_path,
+                            task_id=args.task,
+                            run_at=now_dt.isoformat(timespec="seconds"),
+                            action="archived",
+                            reason=args.reason,
+                            conversation_id=conv_id,
+                            conversation_title=final_title,
+                            conversation_archived=True,
+                            create_date=args.create_date,
+                            age_days=int(args.age_days),
+                            every=args.every,
+                            replace_pending=True,
+                        )
+                    return 0
+            else:
+                idle_since = None
+        except Exception:
+            idle_since = None
+
+        if time.monotonic() >= deadline:
+            if args.task:
+                now_dt = datetime.datetime.now(tz)
+                record_run_state(
+                    state_path=state_path,
+                    task_id=args.task,
+                    run_at=now_dt.isoformat(timespec="seconds"),
+                    action="archive_timeout",
+                    reason=f"{args.reason}:timeout_waiting_idle",
+                    conversation_id=conv_id,
+                    conversation_title=final_title,
+                    conversation_archived=False,
+                    create_date=args.create_date,
+                    age_days=int(args.age_days),
+                    every=args.every,
+                    replace_pending=True,
+                )
+            return 0
+
+        time.sleep(min(poll, max(0.05, deadline - time.monotonic())))
 
 
 def call_ls_rpc(
@@ -565,7 +748,9 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
     conv = call_conversation_service("GetConversation", {"conversationId": conv_id}, ls_addr, csrf)
     annotations = conv.get("annotations") or {}
     metadata = conv.get("metadata") or {}
+    state_obj = conv.get("state") or {}
     already_archived = bool(annotations.get("archived"))
+    run_state = state_obj.get("runState", "")
 
     create_raw = metadata.get("createTime", "")
     if create_raw:
@@ -585,29 +770,48 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
     current_title = annotations.get("title") or ""
     needs_title = bool(desired_title and current_title != desired_title)
 
-    update_annotations: dict[str, Any] = {}
-    if needs_title:
-        update_annotations["title"] = desired_title
-    if should_archive and not already_archived:
-        update_annotations["archived"] = True
+    # Archiving an active/running conversation causes Antigravity LS to cancel the in-flight turn.
+    # Defer archiving to a detached waiter until runState settles at RUN_STATE_IDLE.
+    env_conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
+    is_running_target = (
+        run_state in ("RUN_STATE_RUNNING", "RUN_STATE_CANCELLING")
+        or (bool(env_conv_id) and conv_id == env_conv_id)
+    )
+    will_archive = should_archive and not already_archived
+    defer_archive = will_archive and is_running_target and not args.immediate
 
-    action = "archived" if update_annotations.get("archived") else ("titled" if needs_title else "kept")
-    final_archived = bool(already_archived or update_annotations.get("archived"))
+    sync_annotations: dict[str, Any] = {}
+    if needs_title:
+        sync_annotations["title"] = desired_title
+    if will_archive and not defer_archive:
+        sync_annotations["archived"] = True
+
+    if defer_archive:
+        action = "archive_pending"
+        final_archived = False
+    elif sync_annotations.get("archived"):
+        action = "archived"
+        final_archived = True
+    elif needs_title:
+        action = "titled"
+        final_archived = already_archived
+    else:
+        action = "kept"
+        final_archived = already_archived
+
     final_title = desired_title if needs_title else (current_title or None)
+    archiver_pid: int | None = None
+    state_path = get_state_path(args.state)
 
     if args.dry_run:
         action = f"dry_run:{action}"
     else:
-        if update_annotations:
-            call_conversation_service(
-                "UpdateConversation",
-                {"conversationId": conv_id, "annotations": update_annotations},
-                ls_addr,
-                csrf,
-            )
-        if task_id:
+        # When --immediate archives a running self-conversation, persist run state first so
+        # a turn cancellation cannot drop the ledger entry.
+        record_before_rpc = bool(sync_annotations.get("archived") and is_running_target)
+        if record_before_rpc and task_id:
             record_run_state(
-                state_path=get_state_path(args.state),
+                state_path=state_path,
                 task_id=task_id,
                 run_at=now_dt.isoformat(timespec="seconds"),
                 action=action,
@@ -618,6 +822,47 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
                 create_date=create_date.isoformat(),
                 age_days=(today - create_date).days,
                 every=every,
+            )
+
+        if sync_annotations:
+            call_conversation_service(
+                "UpdateConversation",
+                {"conversationId": conv_id, "annotations": sync_annotations},
+                ls_addr,
+                csrf,
+            )
+
+        if not record_before_rpc and task_id:
+            record_run_state(
+                state_path=state_path,
+                task_id=task_id,
+                run_at=now_dt.isoformat(timespec="seconds"),
+                action=action,
+                reason=reason,
+                conversation_id=conv_id,
+                conversation_title=final_title,
+                conversation_archived=final_archived,
+                create_date=create_date.isoformat(),
+                age_days=(today - create_date).days,
+                every=every,
+            )
+
+        if defer_archive:
+            archiver_pid = spawn_deferred_archiver(
+                cfg_path=cfg_path,
+                state_path=state_path,
+                sidecars_dir=sidecars_dir,
+                task_id=task_id,
+                conv_id=conv_id,
+                ls_addr=ls_addr,
+                reason=reason,
+                every=every,
+                create_date=create_date.isoformat(),
+                age_days=(today - create_date).days,
+                tz_name=tz_name,
+                title=final_title,
+                timeout=args.archive_timeout,
+                poll=args.archive_poll,
             )
 
     result = {
@@ -632,6 +877,8 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
         "age_days": (today - create_date).days,
         "run_interval_days": run_interval_days,
         "should_archive": should_archive,
+        "deferred_archive": defer_archive,
+        "archiver_pid": archiver_pid,
         "archived": final_archived,
         "reason": reason,
         "title": final_title,
@@ -642,10 +889,12 @@ def cmd_rotate_run(args: argparse.Namespace) -> int:
     else:
         idx_prefix = f"[{task_idx}] " if task_idx is not None else ""
         task_label = f"task={idx_prefix}{task_id} " if task_id else ""
+        extra_msg = " (deferred until conversation becomes idle)" if defer_archive else ""
         print(
             f"agy-automation [{action}] {task_label}every={every} "
             f"age={(today - create_date).days}d reason={reason}"
             + (f" title={desired_title!r}" if needs_title else "")
+            + extra_msg
         )
     return 0
 
@@ -791,9 +1040,42 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--no-title", action="store_true", help="Do not modify conversation title")
     p_run.add_argument("--conversation-id", help="Override ANTIGRAVITY_CONVERSATION_ID")
     p_run.add_argument("--dry-run", action="store_true", help="Evaluate without calling UpdateConversation")
-    p_run.add_argument("--force", action="store_true", help="Archive immediately regardless of cadence")
+    p_run.add_argument("--force", action="store_true", help="Archive regardless of cadence")
+    p_run.add_argument(
+        "--immediate",
+        action="store_true",
+        help="Archive synchronously right away (may cancel an in-flight turn if targeting current conversation)",
+    )
+    p_run.add_argument(
+        "--archive-timeout",
+        type=float,
+        default=DEFAULT_ARCHIVE_TIMEOUT,
+        help=f"Seconds to wait for conversation idle before deferred archive times out (default: {int(DEFAULT_ARCHIVE_TIMEOUT)})",
+    )
+    p_run.add_argument(
+        "--archive-poll",
+        type=float,
+        default=DEFAULT_ARCHIVE_POLL,
+        help=f"Polling interval in seconds while waiting for conversation idle (default: {DEFAULT_ARCHIVE_POLL})",
+    )
     p_run.add_argument("--json", action="store_true", help="Print machine-readable JSON output")
     p_run.set_defaults(func=cmd_rotate_run)
+
+    # _wait-archive (internal detached worker)
+    p_wait = sub.add_parser("_wait-archive", help=argparse.SUPPRESS)
+    p_wait.add_argument("--conversation-id", required=True)
+    p_wait.add_argument("--ls-addr", default="")
+    p_wait.add_argument("--task", default="")
+    p_wait.add_argument("--reason", default="")
+    p_wait.add_argument("--every", default=DEFAULT_EVERY)
+    p_wait.add_argument("--create-date", default="")
+    p_wait.add_argument("--age-days", type=int, default=0)
+    p_wait.add_argument("--tz", default=DEFAULT_TIMEZONE)
+    p_wait.add_argument("--title", default="")
+    p_wait.add_argument("--timeout", type=float, default=DEFAULT_ARCHIVE_TIMEOUT)
+    p_wait.add_argument("--poll", type=float, default=DEFAULT_ARCHIVE_POLL)
+    p_wait.add_argument("--settle", type=float, default=DEFAULT_IDLE_SETTLE)
+    p_wait.set_defaults(func=cmd_wait_archive)
 
     return parser
 

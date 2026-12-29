@@ -80,6 +80,18 @@ def compute_cycle_progress(
             "archived": True,
             "label": "已归档 · 下次定时触发将自动开启新周期会话",
         }
+    if task_state.get("last_action") == "archive_pending":
+        return {
+            "percent": 100,
+            "archived": False,
+            "label": "等待本轮对话结束后自动归档…",
+        }
+    if task_state.get("last_action") == "archive_timeout":
+        return {
+            "percent": 100,
+            "archived": False,
+            "label": "等待空闲超时未归档 · 下次运行将自动重试",
+        }
     create_raw = task_state.get("create_date")
     if not create_raw:
         return None
