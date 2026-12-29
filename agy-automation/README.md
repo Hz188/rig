@@ -8,10 +8,9 @@
 
 1. **`agy-automation ls`**：一眼列出所有定时自动化任务，展示编号 `#`、启用状态、实时运行状态（通过本地 Language Server `GetSidecars` RPC 获取；离线终端下自动优雅降级）、Cron 调度、`--reuse-conversation` 状态及会话轮换策略。
 2. **`agy-automation status / set / remove / run`**：为开启 `--reuse-conversation` 的定时任务提供**按周期自动归档 + 自动打日期窗口标题 + 自动记账**能力。每次运行自动将时间戳、活跃会话 ID/标题、存活天数与最近 10 次记录写入 `agy-automation-state.json`；当命中归档条件且目标为正在运行中的当前会话时，自动通过脱离会话组的后台守护进程轮询 `GetConversation` 等待本轮回复完全结束（`RUN_STATE_IDLE` 稳定后）再执行归档，避免半路中断当前 Agent 执行（如需强行立刻同步归档可加 `--immediate`）。
-3. **Antigravity 主界面独立插件页（`mcp-app/`，`global` 一阶入口，零对话消息打扰）**：
-   - 一键切换归档周期（`每周 / 每月 / 每 N 天 / 暂停`）、编辑标题前缀并实时预览；
-   - 展示每个任务的最近运行状态、活跃会话标题与周期进度条；
-   - 折叠抽屉查看最近 5 次 CLI 轮换记录、权限白名单（`access_grants`）、Prompt 摘要，支持页内展开查看完整 `sidecar.json` 或复制配置路径。
+3. **Antigravity 主界面独立插件页（`mcp-app/`，`global` 一阶入口，Master-Detail 双栏工作台）**：
+   - 左侧清爽任务列表（状态点 + 调度摘要 + 2px 周期进度条，支持 `↑/↓` 切换）；顶部极简概览与「全局设置」弹窗；
+   - 右侧 Inspector 三段式分层：**「轮换策略」**（统一显式保存 + `⌘S` 快捷键 + 实时标题预览 + 高级选项）、**「运行账本」**（最近 10 次记录 + 原因码中文语义化 + 点击复制会话 ID）、**「配置与权限」**（健康检查告警 + 一键复制 `dry-run` / `--force` 命令 + 权限白名单 + `sidecar.json` 查看）。
 
 ## 目录结构
 

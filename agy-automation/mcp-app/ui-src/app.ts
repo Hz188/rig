@@ -41,6 +41,7 @@ interface AutomationItem {
   description: string;
   schedule: string;
   schedule_human: string;
+  schedule_short?: string;
   reuse_conversation: boolean;
   has_sidecar: boolean;
   has_cli_grant: boolean;
@@ -77,18 +78,46 @@ interface AppState {
   automations: AutomationItem[];
 }
 
-const app = new App({ name: 'agy-automation', version: '0.2.0' }, {});
+type CadenceMode = 'weekly' | 'monthly' | 'days' | 'off';
+type InspectorTab = 'policy' | 'history' | 'config';
+
+interface TaskDraft {
+  mode: CadenceMode;
+  customDays: number;
+  titlePrefix: string;
+  runIntervalDays: number;
+  timezone: string;
+}
+
+const app = new App({ name: 'agy-automation', version: '0.3.0' }, {});
 let currentState: AppState | null = null;
+let selectedTaskId: string | null = null;
+let activeTab: InspectorTab = 'policy';
 let busy = false;
 let toastTimer: number | null = null;
-const expandedCards = new Set<string>();
-const expandedJsonCards = new Set<string>();
+let advancedExpanded = new Set<string>();
+let jsonExpanded = new Set<string>();
+const drafts = new Map<string, TaskDraft>();
 
-const subtitleEl = document.getElementById('subtitle')!;
-const kpiRowEl = document.getElementById('kpiRow')!;
-const cardsEl = document.getElementById('cards')!;
-const cfgPathEl = document.getElementById('cfgPath')!;
+// Global settings modal draft
+let modalEveryDraft = 'weekly';
+
+const topSummaryEl = document.getElementById('topSummary')!;
+const masterCountEl = document.getElementById('masterCount')!;
+const masterListEl = document.getElementById('masterList')!;
+const detailPaneEl = document.getElementById('detailPane')!;
 const refreshBtn = document.getElementById('refreshBtn') as HTMLButtonElement;
+const settingsBtn = document.getElementById('settingsBtn') as HTMLButtonElement;
+const settingsModalEl = document.getElementById('settingsModal')!;
+const closeSettingsBtn = document.getElementById('closeSettingsBtn') as HTMLButtonElement;
+const cancelSettingsBtn = document.getElementById('cancelSettingsBtn') as HTMLButtonElement;
+const saveSettingsBtn = document.getElementById('saveSettingsBtn') as HTMLButtonElement;
+const globalTzInput = document.getElementById('globalTzInput') as HTMLInputElement;
+const globalEverySeg = document.getElementById('globalEverySeg')!;
+const modalCfgPathEl = document.getElementById('modalCfgPath')!;
+const modalStatePathEl = document.getElementById('modalStatePath')!;
+const copyCfgPathBtn = document.getElementById('copyCfgPathBtn') as HTMLButtonElement;
+const copyStatePathBtn = document.getElementById('copyStatePathBtn') as HTMLButtonElement;
 const toastEl = document.getElementById('toast')!;
 
 function showToast(msg: string, isError = false) {
@@ -101,9 +130,56 @@ function showToast(msg: string, isError = false) {
   }, 2400);
 }
 
+async function copyText(text: string, label = '内容') {
+  if (!text) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      showToast(`已复制${label}`);
+      return;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast(`已复制${label}`);
+  } catch {
+    showToast(`复制${label}失败`, true);
+  }
+}
+
 function parseDays(every: string): number | null {
   const m = /^([1-9][0-9]*)d$/i.exec(every.trim());
   return m ? parseInt(m[1], 10) : null;
+}
+
+function modeFromEvery(every: string): CadenceMode {
+  const norm = every.trim().toLowerCase();
+  if (norm === 'weekly') return 'weekly';
+  if (norm === 'monthly') return 'monthly';
+  if (norm === 'off' || norm === 'never') return 'off';
+  if (parseDays(norm) !== null) return 'days';
+  return 'weekly';
+}
+
+function everyFromDraft(d: TaskDraft): string {
+  return d.mode === 'days' ? `${Math.max(1, d.customDays)}d` : d.mode;
+}
+
+function shortCadenceBadge(item: AutomationItem): { text: string; isOff: boolean } {
+  if (!item.configured) return { text: '未配置', isOff: true };
+  if (item.every === 'weekly') return { text: '每周', isOff: false };
+  if (item.every === 'monthly') return { text: '每月', isOff: false };
+  if (item.every === 'off') return { text: '暂停', isOff: true };
+  return { text: item.every, isOff: false };
 }
 
 function isoWeekInfo(dateStr: string): { year: number; week: number; start: string; endMmDd: string } {
@@ -144,81 +220,141 @@ function computePreview(prefix: string, every: string, todayStr: string): string
   return `${clean} · ${todayStr}`;
 }
 
-function modeFromEvery(every: string): 'weekly' | 'monthly' | 'days' | 'off' {
-  if (every === 'weekly') return 'weekly';
-  if (every === 'monthly') return 'monthly';
-  if (every === 'off') return 'off';
-  if (parseDays(every) !== null) return 'days';
-  return 'weekly';
-}
-
 function formatRunTime(iso?: string): string {
   if (!iso) return '-';
-  // "2026-12-28T15:05:00+08:00" -> "12-28 15:05"
   const m = /^\d{4}-(\d{2}-\d{2})T(\d{2}:\d{2})/.exec(iso);
   return m ? `${m[1]} ${m[2]}` : iso;
 }
 
-function actionLabel(action?: string): string {
+function actionBadgeInfo(action?: string): { label: string; cls: string } {
   switch (action) {
     case 'archived':
-      return '已归档';
+      return { label: '已归档', cls: 'pill-ok' };
     case 'archive_pending':
-      return '待结束归档';
+      return { label: '待结束归档', cls: 'pill-warn' };
     case 'archive_timeout':
-      return '等待空闲超时';
+      return { label: '等待空闲超时', cls: 'pill-danger' };
     case 'titled':
-      return '已更新标题';
+      return { label: '已更新标题', cls: 'pill-ok' };
     case 'kept':
-      return '保持复用';
+      return { label: '保持复用', cls: 'pill-ok' };
     default:
-      return action || '-';
+      return { label: action || '-', cls: '' };
   }
 }
 
-async function copyText(text: string, label = '路径') {
-  if (!text) return;
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-      showToast(`已复制${label}`);
-      return;
-    }
-  } catch {
-    // fallback below
+function translateReason(reason?: string): string {
+  if (!reason) return '无详细说明';
+  if (reason.includes('timeout_waiting_idle')) {
+    return '等待会话空闲超时，未强行归档（下次运行自动重试）';
   }
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    showToast(`已复制${label}`);
-  } catch {
-    showToast(`复制${label}失败`, true);
-  }
+  if (reason === 'forced') return '手动强制归档';
+  if (reason === 'already_archived') return '会话已处于归档状态';
+  if (reason === 'rotation_off') return '已暂停自动归档，继续复用当前会话';
+  if (reason === 'every_1d') return '按每日新建策略（1d）执行归档';
+
+  let m = /^same_iso_week:(.+)$/.exec(reason);
+  if (m) return `仍处同一自然周（${m[1]}），继续复用`;
+
+  m = /^end_of_iso_week:(.+)$/.exec(reason);
+  if (m) return `自然周（${m[1]}）末次运行，结束后自动归档`;
+
+  m = /^crossed_iso_week:(.+)->(.+)$/.exec(reason);
+  if (m) return `已跨周（${m[1]} → ${m[2]}），结束后补归档`;
+
+  m = /^same_month:(.+)$/.exec(reason);
+  if (m) return `仍处同一自然月（${m[1]}），继续复用`;
+
+  m = /^end_of_month:(.+)$/.exec(reason);
+  if (m) return `自然月（${m[1]}）末次运行，结束后自动归档`;
+
+  m = /^crossed_month:(.+)->(.+)$/.exec(reason);
+  if (m) return `已跨月（${m[1]} → ${m[2]}），结束后补归档`;
+
+  m = /^within_(\d+)d:age=(\d+)d$/.exec(reason);
+  if (m) return `处于 ${m[1]} 天窗口内（已复用 ${Number(m[2]) + 1} 天），继续复用`;
+
+  m = /^reached_(\d+)d:age=(\d+)d,step=(\d+)d$/.exec(reason);
+  if (m) return `达到 ${m[1]} 天归档窗口，结束后自动归档`;
+
+  return reason;
 }
 
-async function saveTask(
-  task: string,
-  every: string,
-  titlePrefix: string,
-  runIntervalDays: number,
-) {
-  if (busy) return;
+function taskStatusTone(item: AutomationItem): 'ok' | 'warn' | 'danger' | 'muted' {
+  if (!item.configured || item.every === 'off') return 'muted';
+  if (!item.reuse_conversation || (item.has_sidecar && !item.has_cli_grant)) return 'warn';
+  const act = item.state?.last_action;
+  if (act === 'archive_timeout') return 'danger';
+  if (act === 'archive_pending') return 'warn';
+  if (item.state?.last_run_at) return 'ok';
+  return 'muted';
+}
+
+function shortProgressText(item: AutomationItem): string {
+  if (!item.configured) return '未配置轮换';
+  if (item.every === 'off') return '已暂停轮换';
+  if (!item.progress) return '待首次运行';
+  if (item.state?.last_action === 'archive_pending') return '待结束归档…';
+  if (item.state?.last_action === 'archive_timeout') return '等待空闲超时';
+  if (item.progress.archived) return '已归档 · 下次新开';
+  const firstPart = item.progress.label.split(' · ')[0];
+  return firstPart || item.progress.label;
+}
+
+function makeDefaultDraft(item: AutomationItem, globalTz: string): TaskDraft {
+  return {
+    mode: modeFromEvery(item.effective_every),
+    customDays: parseDays(item.effective_every) ?? 10,
+    titlePrefix: item.title_prefix || '',
+    runIntervalDays: item.run_interval_days || 1,
+    timezone: item.timezone && item.timezone !== globalTz ? item.timezone : '',
+  };
+}
+
+function getDraft(item: AutomationItem): TaskDraft {
+  const existing = drafts.get(item.id);
+  if (existing) return existing;
+  const globalTz = currentState?.timezone || 'Asia/Shanghai';
+  const fresh = makeDefaultDraft(item, globalTz);
+  drafts.set(item.id, fresh);
+  return fresh;
+}
+
+function isTaskDirty(item: AutomationItem): boolean {
+  const d = drafts.get(item.id);
+  if (!d || !currentState) return false;
+  const base = makeDefaultDraft(item, currentState.timezone);
+  const everyChanged =
+    !item.configured
+      ? everyFromDraft(d) !== everyFromDraft(base) || d.titlePrefix.trim() !== '' || d.runIntervalDays !== 1 || d.timezone.trim() !== ''
+      : everyFromDraft(d) !== item.effective_every;
+  return (
+    everyChanged ||
+    d.titlePrefix.trim() !== base.titlePrefix.trim() ||
+    d.runIntervalDays !== base.runIntervalDays ||
+    d.timezone.trim() !== base.timezone.trim()
+  );
+}
+
+async function saveCurrentTask(item: AutomationItem) {
+  if (busy || !currentState) return;
+  const d = getDraft(item);
+  if (d.mode === 'days' && (!Number.isFinite(d.customDays) || d.customDays < 1)) {
+    showToast('自定义天数必须为正整数', true);
+    return;
+  }
+  const targetEvery = everyFromDraft(d);
   busy = true;
   refreshBtn.disabled = true;
   try {
     const res = await app.callServerTool({
       name: 'app_set_rotation',
       arguments: {
-        task,
-        every,
-        title_prefix: titlePrefix,
-        run_interval_days: runIntervalDays,
+        task: item.id,
+        every: targetEvery,
+        title_prefix: d.titlePrefix.trim(),
+        run_interval_days: Math.max(1, Math.round(d.runIntervalDays)),
+        timezone: d.timezone.trim(),
       },
     });
     if (res.isError) {
@@ -226,10 +362,11 @@ async function saveTask(
       showToast(errText, true);
       return;
     }
+    drafts.delete(item.id);
     if (res.structuredContent) {
       render(res.structuredContent as unknown as AppState);
     }
-    showToast(`已保存 ${task} → ${every}`);
+    showToast(`已保存 ${item.display_name}（${targetEvery}）`);
   } catch (err) {
     showToast(`保存失败: ${String(err)}`, true);
   } finally {
@@ -238,23 +375,24 @@ async function saveTask(
   }
 }
 
-async function removeTask(task: string) {
+async function removeTaskPolicy(item: AutomationItem) {
   if (busy) return;
   busy = true;
   refreshBtn.disabled = true;
   try {
     const res = await app.callServerTool({
       name: 'app_remove_rotation',
-      arguments: { task },
+      arguments: { task: item.id },
     });
     if (res.isError) {
       showToast('移除失败', true);
       return;
     }
+    drafts.delete(item.id);
     if (res.structuredContent) {
       render(res.structuredContent as unknown as AppState);
     }
-    showToast(`已移除 ${task} 轮换策略`);
+    showToast(`已移除 ${item.display_name} 的自定义策略`);
   } catch (err) {
     showToast(`移除失败: ${String(err)}`, true);
   } finally {
@@ -284,489 +422,979 @@ async function reloadState(quiet = false) {
   }
 }
 
-function render(state: AppState) {
-  currentState = state;
-  cfgPathEl.textContent = state.config_path;
-  subtitleEl.innerHTML = `
-    <span>时区 <strong class="mono">${state.timezone}</strong></span>
-    <span>·</span>
-    <span><strong class="mono">${state.today}</strong></span>
-    <span>·</span>
-    <span>点击即保存</span>
-  `;
+/* ---------------- Global Settings Modal ---------------- */
 
-  kpiRowEl.innerHTML = `
-    <div class="kpi">
-      <div class="kpi-label">定时任务</div>
-      <div class="kpi-value">${state.summary.total}</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">复用会话</div>
-      <div class="kpi-value">${state.summary.reuse_count}</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">自动轮换</div>
-      <div class="kpi-value">${state.summary.active_rotation_count}</div>
-    </div>
-  `;
+function renderGlobalEverySeg() {
+  globalEverySeg.innerHTML = '';
+  const options: Array<{ key: string; label: string }> = [
+    { key: 'weekly', label: '每周' },
+    { key: 'monthly', label: '每月' },
+    { key: '7d', label: '7d' },
+    { key: '14d', label: '14d' },
+    { key: 'off', label: '暂停' },
+  ];
+  for (const opt of options) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `seg-btn ${modalEveryDraft === opt.key ? 'active' : ''}`;
+    b.textContent = opt.label;
+    b.onclick = () => {
+      modalEveryDraft = opt.key;
+      renderGlobalEverySeg();
+    };
+    globalEverySeg.appendChild(b);
+  }
+}
 
-  cardsEl.innerHTML = '';
+function openSettingsModal() {
+  if (!currentState) return;
+  globalTzInput.value = currentState.timezone || 'Asia/Shanghai';
+  modalEveryDraft = currentState.default_every || 'weekly';
+  modalCfgPathEl.textContent = currentState.config_path;
+  modalStatePathEl.textContent = currentState.state_path;
+  renderGlobalEverySeg();
+  settingsModalEl.classList.add('open');
+}
+
+function closeSettingsModal() {
+  settingsModalEl.classList.remove('open');
+}
+
+async function saveGlobalSettings() {
+  if (busy) return;
+  const tz = globalTzInput.value.trim();
+  if (!tz) {
+    showToast('默认时区不能为空', true);
+    return;
+  }
+  busy = true;
+  saveSettingsBtn.disabled = true;
+  try {
+    const res = await app.callServerTool({
+      name: 'app_set_defaults',
+      arguments: { timezone: tz, default_every: modalEveryDraft },
+    });
+    if (res.isError) {
+      const errText = res.content?.[0] && 'text' in res.content[0] ? res.content[0].text : '保存失败';
+      showToast(errText, true);
+      return;
+    }
+    closeSettingsModal();
+    if (res.structuredContent) {
+      render(res.structuredContent as unknown as AppState);
+    }
+    showToast('已更新全局默认设置');
+  } catch (err) {
+    showToast(`保存失败: ${String(err)}`, true);
+  } finally {
+    busy = false;
+    saveSettingsBtn.disabled = false;
+  }
+}
+
+/* ---------------- Master List Render ---------------- */
+
+function renderMasterList(state: AppState) {
+  masterCountEl.textContent = String(state.automations.length);
+  masterListEl.innerHTML = '';
+
   if (!state.automations.length) {
-    cardsEl.innerHTML = `<div class="empty">暂未在 <span class="mono">${state.sidecars_dir}</span> 发现定时自动化任务。</div>`;
+    masterListEl.innerHTML = `<div class="empty-state" style="margin:8px;">暂未发现定时任务</div>`;
     return;
   }
 
   for (const item of state.automations) {
-    const card = document.createElement('div');
-    card.className = 'card';
-
-    let selectedMode = modeFromEvery(item.effective_every);
-    let customDays = parseDays(item.effective_every) ?? 10;
-    let draftPrefix = item.title_prefix || '';
-    let draftInterval = item.run_interval_days || 1;
-
-    const currentEvery = () => (selectedMode === 'days' ? `${Math.max(1, customDays)}d` : selectedMode);
-
-    // Top row
-    const top = document.createElement('div');
-    top.className = 'card-top';
-
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'card-title-wrap';
-    titleWrap.innerHTML = `
-      <span class="idx-badge">#${item.index}</span>
-      <span class="card-name"></span>
-      <span class="card-id"></span>
-    `;
-    (titleWrap.querySelector('.card-name') as HTMLElement).textContent = item.display_name;
-    (titleWrap.querySelector('.card-id') as HTMLElement).textContent = item.id;
-
-    const badges = document.createElement('div');
-    badges.className = 'badges';
-
-    const schedPill = document.createElement('span');
-    schedPill.className = 'pill';
-    schedPill.title = item.schedule;
-    schedPill.textContent = item.schedule_human;
-    badges.appendChild(schedPill);
-
-    const reusePill = document.createElement('span');
-    reusePill.className = `pill ${item.reuse_conversation ? 'pill-ok' : 'pill-warn'}`;
-    reusePill.textContent = item.reuse_conversation ? '复用会话' : '每次新建';
-    badges.appendChild(reusePill);
-
-    if (item.has_sidecar && !item.has_cli_grant) {
-      const warnPill = document.createElement('span');
-      warnPill.className = 'pill pill-warn';
-      warnPill.textContent = '未授权 CLI';
-      badges.appendChild(warnPill);
-    }
-
-    top.appendChild(titleWrap);
-    top.appendChild(badges);
-    card.appendChild(top);
-
-    // Run-state & cycle progress strip
-    const runStrip = document.createElement('div');
-    runStrip.className = 'run-strip';
-    const runTop = document.createElement('div');
-    runTop.className = 'run-strip-top';
-
-    const runMeta = document.createElement('div');
-    runMeta.className = 'run-strip-meta';
-    if (item.state && item.state.last_run_at) {
-      const actSpan = document.createElement('span');
-      actSpan.className = `pill ${item.state.conversation_archived ? 'pill-warn' : 'pill-ok'}`;
-      actSpan.textContent = actionLabel(item.state.last_action);
-      runMeta.appendChild(actSpan);
-
-      const timeSpan = document.createElement('span');
-      timeSpan.textContent = `最近运行 ${formatRunTime(item.state.last_run_at)}`;
-      runMeta.appendChild(timeSpan);
-
-      if (item.state.conversation_title) {
-        const titleSpan = document.createElement('span');
-        titleSpan.style.color = 'var(--fg-1)';
-        titleSpan.style.fontWeight = '500';
-        titleSpan.textContent = `· ${item.state.conversation_title}`;
-        runMeta.appendChild(titleSpan);
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = `task-row ${item.id === selectedTaskId ? 'selected' : ''}`;
+    row.onclick = () => {
+      if (selectedTaskId !== item.id) {
+        selectedTaskId = item.id;
+        renderMasterList(state);
+        renderDetailPane(state);
       }
-    } else {
-      runMeta.textContent = '尚未记录 CLI 轮换运行（下次定时触发后自动采集进度与历史）';
-    }
-    runTop.appendChild(runMeta);
+    };
 
-    if (item.progress) {
-      const progLabel = document.createElement('span');
-      progLabel.style.color = 'var(--fg-2)';
-      progLabel.style.fontSize = '11.5px';
-      progLabel.textContent = item.progress.label;
-      runTop.appendChild(progLabel);
+    const tone = taskStatusTone(item);
+    const badge = shortCadenceBadge(item);
+    const dirty = isTaskDirty(item);
+
+    const line1 = document.createElement('div');
+    line1.className = 'task-row-line1';
+
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'task-row-title-group';
+
+    const dot = document.createElement('span');
+    dot.className = `status-dot ${tone}`;
+    titleGroup.appendChild(dot);
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'task-row-name';
+    nameEl.textContent = item.display_name;
+    titleGroup.appendChild(nameEl);
+
+    if (dirty) {
+      const pip = document.createElement('span');
+      pip.className = 'dirty-pip';
+      pip.title = '有未保存更改';
+      titleGroup.appendChild(pip);
     }
-    runStrip.appendChild(runTop);
+
+    const badgeEl = document.createElement('span');
+    badgeEl.className = `cadence-badge ${badge.isOff ? 'off' : ''}`;
+    badgeEl.textContent = badge.text;
+
+    line1.appendChild(titleGroup);
+    line1.appendChild(badgeEl);
+    row.appendChild(line1);
+
+    const line2 = document.createElement('div');
+    line2.className = 'task-row-line2';
+
+    const schedEl = document.createElement('span');
+    schedEl.className = 'task-row-sched';
+    schedEl.textContent = item.schedule_short || item.schedule_human;
+    line2.appendChild(schedEl);
+
+    const progEl = document.createElement('span');
+    progEl.className = 'task-row-prog-text';
+    progEl.textContent = shortProgressText(item);
+    line2.appendChild(progEl);
+    row.appendChild(line2);
 
     if (item.progress && item.progress.percent !== null) {
       const track = document.createElement('div');
-      track.className = 'progress-track';
+      track.className = 'hairline-track';
       const fill = document.createElement('div');
-      fill.className = `progress-fill ${item.progress.archived ? 'done' : ''}`;
+      const fillTone =
+        item.state?.last_action === 'archive_timeout'
+          ? 'danger'
+          : item.state?.last_action === 'archive_pending'
+          ? 'warn'
+          : item.progress.archived
+          ? 'ok'
+          : '';
+      fill.className = `hairline-fill ${fillTone}`;
       fill.style.width = `${Math.max(4, Math.min(100, item.progress.percent))}%`;
       track.appendChild(fill);
-      runStrip.appendChild(track);
-    }
-    card.appendChild(runStrip);
-
-    // Controls container
-    const controls = document.createElement('div');
-    controls.className = 'controls-grid';
-
-    // Row 1: Cadence selector
-    const cadenceRow = document.createElement('div');
-    cadenceRow.className = 'control-row';
-
-    const cadenceLeft = document.createElement('div');
-    cadenceLeft.style.display = 'flex';
-    cadenceLeft.style.alignItems = 'center';
-    cadenceLeft.style.gap = '8px';
-    cadenceLeft.style.flexWrap = 'wrap';
-
-    const cadenceLabel = document.createElement('span');
-    cadenceLabel.className = 'control-label';
-    cadenceLabel.textContent = '归档周期';
-    cadenceLeft.appendChild(cadenceLabel);
-
-    const seg = document.createElement('div');
-    seg.className = 'segmented';
-
-    const customWrap = document.createElement('div');
-    customWrap.className = 'custom-days';
-
-    const previewTextEl = document.createElement('span');
-    previewTextEl.className = 'preview-text';
-
-    const syncPreview = () => {
-      previewTextEl.textContent = computePreview(draftPrefix, currentEvery(), state.today);
-    };
-
-    const modes: Array<{ key: 'weekly' | 'monthly' | 'days' | 'off'; label: string }> = [
-      { key: 'weekly', label: '每周' },
-      { key: 'monthly', label: '每月' },
-      { key: 'days', label: '每 N 天' },
-      { key: 'off', label: '暂停' },
-    ];
-
-    const segButtons: Record<string, HTMLButtonElement> = {};
-
-    const syncModeUI = () => {
-      for (const m of modes) {
-        segButtons[m.key].classList.toggle('active', selectedMode === m.key);
-      }
-      customWrap.style.display = selectedMode === 'days' ? 'inline-flex' : 'none';
-      syncPreview();
-    };
-
-    for (const m of modes) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'seg-btn';
-      b.textContent = m.label;
-      b.onclick = () => {
-        selectedMode = m.key;
-        syncModeUI();
-        if (m.key !== 'days') {
-          void saveTask(item.id, m.key, draftPrefix, draftInterval);
-        }
-      };
-      segButtons[m.key] = b;
-      seg.appendChild(b);
-    }
-    cadenceLeft.appendChild(seg);
-
-    const dayInput = document.createElement('input');
-    dayInput.type = 'number';
-    dayInput.min = '1';
-    dayInput.max = '365';
-    dayInput.className = 'num-input';
-    dayInput.value = String(customDays);
-    dayInput.oninput = () => {
-      const v = parseInt(dayInput.value, 10);
-      if (!Number.isNaN(v) && v >= 1) {
-        customDays = v;
-        syncPreview();
-      }
-    };
-
-    const dayUnit = document.createElement('span');
-    dayUnit.style.fontSize = '12px';
-    dayUnit.style.color = 'var(--fg-2)';
-    dayUnit.textContent = '天';
-
-    const applyDaysBtn = document.createElement('button');
-    applyDaysBtn.type = 'button';
-    applyDaysBtn.className = 'btn btn-primary btn-sm';
-    applyDaysBtn.textContent = '应用';
-    applyDaysBtn.onclick = () => {
-      const v = parseInt(dayInput.value, 10);
-      if (Number.isNaN(v) || v < 1) {
-        showToast('天数必须为正整数', true);
-        return;
-      }
-      customDays = v;
-      void saveTask(item.id, `${v}d`, draftPrefix, draftInterval);
-    };
-
-    customWrap.appendChild(dayInput);
-    customWrap.appendChild(dayUnit);
-    for (const quick of [3, 7, 10, 14, 30]) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = `chip ${customDays === quick && selectedMode === 'days' ? 'active' : ''}`;
-      chip.textContent = `${quick}d`;
-      chip.onclick = () => {
-        customDays = quick;
-        dayInput.value = String(quick);
-        selectedMode = 'days';
-        syncModeUI();
-        void saveTask(item.id, `${quick}d`, draftPrefix, draftInterval);
-      };
-      customWrap.appendChild(chip);
-    }
-    customWrap.appendChild(applyDaysBtn);
-
-    cadenceLeft.appendChild(customWrap);
-    cadenceRow.appendChild(cadenceLeft);
-
-    if (item.configured) {
-      const rmBtn = document.createElement('button');
-      rmBtn.type = 'button';
-      rmBtn.className = 'btn btn-ghost-danger btn-sm';
-      rmBtn.textContent = '移除策略';
-      rmBtn.onclick = () => void removeTask(item.id);
-      cadenceRow.appendChild(rmBtn);
-    }
-    controls.appendChild(cadenceRow);
-
-    // Row 2: Title prefix + interval + save
-    const titleRow = document.createElement('div');
-    titleRow.className = 'control-row';
-
-    const titleLeft = document.createElement('div');
-    titleLeft.className = 'title-row';
-
-    const titleLabel = document.createElement('span');
-    titleLabel.className = 'control-label';
-    titleLabel.textContent = '标题前缀';
-    titleLeft.appendChild(titleLabel);
-
-    const prefixInput = document.createElement('input');
-    prefixInput.type = 'text';
-    prefixInput.className = 'text-input';
-    prefixInput.placeholder = '例如：每日 AI Infra 雷达（留空则不自动改标题）';
-    prefixInput.value = draftPrefix;
-    prefixInput.oninput = () => {
-      draftPrefix = prefixInput.value;
-      syncPreview();
-    };
-    prefixInput.onkeydown = (e) => {
-      if (e.key === 'Enter') {
-        void saveTask(item.id, currentEvery(), draftPrefix, draftInterval);
-      }
-    };
-    titleLeft.appendChild(prefixInput);
-
-    const intervalBtn = document.createElement('button');
-    intervalBtn.type = 'button';
-    intervalBtn.className = 'btn btn-sm';
-    intervalBtn.title = '周频任务建议设为 7d，以便当月最后一个周五准确归档';
-    const syncIntervalBtn = () => {
-      intervalBtn.textContent = draftInterval === 7 ? '间隔: 周频 (7d)' : '间隔: 每日 (1d)';
-    };
-    syncIntervalBtn();
-    intervalBtn.onclick = () => {
-      draftInterval = draftInterval === 7 ? 1 : 7;
-      syncIntervalBtn();
-      void saveTask(item.id, currentEvery(), draftPrefix, draftInterval);
-    };
-    titleLeft.appendChild(intervalBtn);
-
-    const savePrefixBtn = document.createElement('button');
-    savePrefixBtn.type = 'button';
-    savePrefixBtn.className = 'btn btn-sm';
-    savePrefixBtn.textContent = '保存标题';
-    savePrefixBtn.onclick = () => {
-      void saveTask(item.id, currentEvery(), draftPrefix, draftInterval);
-    };
-    titleLeft.appendChild(savePrefixBtn);
-
-    titleRow.appendChild(titleLeft);
-    controls.appendChild(titleRow);
-
-    // Preview bar
-    const previewBar = document.createElement('div');
-    previewBar.className = 'preview-bar';
-    const previewLeft = document.createElement('div');
-    previewLeft.innerHTML = '<span>标题预览：</span>';
-    previewLeft.appendChild(previewTextEl);
-    previewBar.appendChild(previewLeft);
-
-    const statusTag = document.createElement('span');
-    statusTag.className = 'mono';
-    statusTag.style.color = 'var(--fg-3)';
-    statusTag.textContent = item.configured ? `策略: ${item.every}` : `未配置（默认 ${state.default_every}）`;
-    previewBar.appendChild(statusTag);
-    controls.appendChild(previewBar);
-
-    // Action bar (Drawer toggle + Open sidecar.json — 100% direct local calls, zero chat messages)
-    const actionBar = document.createElement('div');
-    actionBar.className = 'action-bar';
-
-    const leftActions = document.createElement('div');
-    leftActions.className = 'action-group';
-
-    const drawerEl = document.createElement('div');
-    drawerEl.className = 'drawer';
-    const isExpanded = expandedCards.has(item.id);
-    drawerEl.style.display = isExpanded ? 'flex' : 'none';
-
-    const toggleDrawerBtn = document.createElement('button');
-    toggleDrawerBtn.type = 'button';
-    toggleDrawerBtn.className = 'btn btn-sm';
-    toggleDrawerBtn.textContent = isExpanded ? '收起详情 ▲' : '详情与记录 ▼';
-    toggleDrawerBtn.onclick = () => {
-      if (expandedCards.has(item.id)) {
-        expandedCards.delete(item.id);
-        drawerEl.style.display = 'none';
-        toggleDrawerBtn.textContent = '详情与记录 ▼';
-      } else {
-        expandedCards.add(item.id);
-        drawerEl.style.display = 'flex';
-        toggleDrawerBtn.textContent = '收起详情 ▲';
-      }
-    };
-    leftActions.appendChild(toggleDrawerBtn);
-
-    const jsonBoxEl = document.createElement('div');
-    jsonBoxEl.className = 'drawer';
-    const isJsonExpanded = expandedJsonCards.has(item.id);
-    jsonBoxEl.style.display = isJsonExpanded ? 'flex' : 'none';
-
-    if (item.sidecar_json) {
-      const toggleJsonBtn = document.createElement('button');
-      toggleJsonBtn.type = 'button';
-      toggleJsonBtn.className = 'btn btn-sm';
-      toggleJsonBtn.textContent = isJsonExpanded ? '收起 sidecar.json ▲' : '查看 sidecar.json';
-      toggleJsonBtn.onclick = () => {
-        if (expandedJsonCards.has(item.id)) {
-          expandedJsonCards.delete(item.id);
-          jsonBoxEl.style.display = 'none';
-          toggleJsonBtn.textContent = '查看 sidecar.json';
-        } else {
-          expandedJsonCards.add(item.id);
-          jsonBoxEl.style.display = 'flex';
-          toggleJsonBtn.textContent = '收起 sidecar.json ▲';
-        }
-      };
-      leftActions.appendChild(toggleJsonBtn);
+      row.appendChild(track);
     }
 
-    if (item.sidecar_path) {
-      const copyPathBtn = document.createElement('button');
-      copyPathBtn.type = 'button';
-      copyPathBtn.className = 'btn btn-sm';
-      copyPathBtn.textContent = '复制配置路径';
-      copyPathBtn.onclick = () => void copyText(item.sidecar_path, '配置路径');
-      leftActions.appendChild(copyPathBtn);
-    }
-
-    actionBar.appendChild(leftActions);
-    controls.appendChild(actionBar);
-
-    if (item.sidecar_json) {
-      const jHead = document.createElement('div');
-      jHead.className = 'drawer-section-title';
-      jHead.textContent = item.sidecar_path || 'sidecar.json';
-      jsonBoxEl.appendChild(jHead);
-      const jPre = document.createElement('div');
-      jPre.className = 'prompt-box';
-      jPre.style.maxHeight = '280px';
-      jPre.textContent = item.sidecar_json;
-      jsonBoxEl.appendChild(jPre);
-      controls.appendChild(jsonBoxEl);
-    }
-
-    // Build drawer contents: recent history + permissions + prompt preview
-    const histSec = document.createElement('div');
-    histSec.innerHTML = '<div class="drawer-section-title">最近运行记录（CLI 轮换账本）</div>';
-    const history = (item.state?.history || []).slice(0, 5);
-    if (history.length) {
-      const list = document.createElement('div');
-      list.className = 'history-list';
-      for (const h of history) {
-        const row = document.createElement('div');
-        row.className = 'history-row';
-        const left = document.createElement('span');
-        left.className = 'mono';
-        left.textContent = `${formatRunTime(h.run_at)} · ${actionLabel(h.action)} (${h.every || '-'})`;
-        const right = document.createElement('span');
-        right.style.color = 'var(--fg-3)';
-        right.className = 'mono';
-        right.textContent = h.reason || '';
-        row.appendChild(left);
-        row.appendChild(right);
-        list.appendChild(row);
-      }
-      histSec.appendChild(list);
-    } else {
-      const emptyH = document.createElement('div');
-      emptyH.style.color = 'var(--fg-3)';
-      emptyH.textContent = '暂无记录（等待下次定时执行或手动运行 agy-automation run 后自动写入）。';
-      histSec.appendChild(emptyH);
-    }
-    drawerEl.appendChild(histSec);
-
-    const grantsSec = document.createElement('div');
-    grantsSec.innerHTML = `<div class="drawer-section-title">权限白名单 (${item.access_grants.length})</div>`;
-    if (item.access_grants.length) {
-      const gList = document.createElement('div');
-      gList.className = 'grants-list';
-      for (const g of item.access_grants) {
-        const tag = document.createElement('span');
-        tag.className = 'grant-tag';
-        tag.textContent = g;
-        gList.appendChild(tag);
-      }
-      grantsSec.appendChild(gList);
-    } else {
-      const emptyG = document.createElement('div');
-      emptyG.style.color = 'var(--fg-3)';
-      emptyG.textContent = '未配置 access_grants。';
-      grantsSec.appendChild(emptyG);
-    }
-    drawerEl.appendChild(grantsSec);
-
-    if (item.prompt_preview) {
-      const promptSec = document.createElement('div');
-      promptSec.innerHTML = '<div class="drawer-section-title">任务 Prompt 摘要</div>';
-      const box = document.createElement('div');
-      box.className = 'prompt-box';
-      box.textContent = item.prompt_preview;
-      promptSec.appendChild(box);
-      drawerEl.appendChild(promptSec);
-    }
-
-    controls.appendChild(drawerEl);
-    card.appendChild(controls);
-    cardsEl.appendChild(card);
-
-    syncModeUI();
+    masterListEl.appendChild(row);
   }
 }
 
+/* ---------------- Detail Inspector Render ---------------- */
+
+function renderDetailPane(state: AppState) {
+  const item = state.automations.find((a) => a.id === selectedTaskId);
+  detailPaneEl.innerHTML = '';
+
+  if (!item) {
+    detailPaneEl.innerHTML = `<div class="empty-pane">请从左侧选择一条定时自动化任务查看或编辑。</div>`;
+    return;
+  }
+
+  // 1. Fixed Inspector Header
+  const header = document.createElement('div');
+  header.className = 'inspector-header';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'insp-title-row';
+
+  const titleBlock = document.createElement('div');
+  titleBlock.className = 'insp-title-block';
+
+  const titleMain = document.createElement('div');
+  titleMain.className = 'insp-title-main';
+
+  const idxSpan = document.createElement('span');
+  idxSpan.className = 'insp-idx';
+  idxSpan.textContent = `#${item.index}`;
+  titleMain.appendChild(idxSpan);
+
+  const h2 = document.createElement('h2');
+  h2.textContent = item.display_name;
+  titleMain.appendChild(h2);
+
+  const idChip = document.createElement('span');
+  idChip.className = 'insp-id-chip';
+  idChip.textContent = item.id;
+  titleMain.appendChild(idChip);
+
+  titleBlock.appendChild(titleMain);
+
+  const metaRow = document.createElement('div');
+  metaRow.className = 'insp-meta-row';
+
+  const schedPill = document.createElement('span');
+  schedPill.className = 'pill';
+  schedPill.title = item.schedule;
+  schedPill.textContent = item.schedule_human;
+  metaRow.appendChild(schedPill);
+
+  const reusePill = document.createElement('span');
+  reusePill.className = `pill ${item.reuse_conversation ? 'pill-ok' : 'pill-warn'}`;
+  reusePill.textContent = item.reuse_conversation ? '复用会话' : '每次新建';
+  metaRow.appendChild(reusePill);
+
+  if (item.has_sidecar && !item.has_cli_grant) {
+    const grantPill = document.createElement('span');
+    grantPill.className = 'pill pill-warn';
+    grantPill.textContent = '未授权 CLI';
+    metaRow.appendChild(grantPill);
+  }
+
+  titleBlock.appendChild(metaRow);
+  titleRow.appendChild(titleBlock);
+  header.appendChild(titleRow);
+
+  // Live Cycle Overview strip
+  const cycleBox = document.createElement('div');
+  cycleBox.className = 'cycle-overview';
+
+  const cycleTop = document.createElement('div');
+  cycleTop.className = 'cycle-overview-top';
+
+  const cycleLeft = document.createElement('div');
+  cycleLeft.className = 'cycle-left';
+
+  if (item.state?.last_run_at) {
+    const act = actionBadgeInfo(item.state.last_action);
+    const actPill = document.createElement('span');
+    actPill.className = `pill ${act.cls}`;
+    actPill.textContent = act.label;
+    cycleLeft.appendChild(actPill);
+
+    const timeSpan = document.createElement('span');
+    timeSpan.style.color = 'var(--fg-2)';
+    timeSpan.textContent = `最近运行 ${formatRunTime(item.state.last_run_at)}`;
+    cycleLeft.appendChild(timeSpan);
+
+    if (item.state.conversation_title) {
+      const convTitle = document.createElement('span');
+      convTitle.style.color = 'var(--fg-1)';
+      convTitle.style.fontWeight = '540';
+      convTitle.textContent = `· ${item.state.conversation_title}`;
+      cycleLeft.appendChild(convTitle);
+    }
+
+    if (item.state.conversation_id) {
+      const cidBtn = document.createElement('button');
+      cidBtn.type = 'button';
+      cidBtn.className = 'conv-link-chip';
+      cidBtn.title = `点击复制完整会话 ID: ${item.state.conversation_id}`;
+      cidBtn.textContent = `${item.state.conversation_id.slice(0, 8)} ⧉`;
+      cidBtn.onclick = () => void copyText(item.state!.conversation_id!, '会话 ID');
+      cycleLeft.appendChild(cidBtn);
+    }
+  } else {
+    const noneSpan = document.createElement('span');
+    noneSpan.style.color = 'var(--fg-3)';
+    noneSpan.textContent = '尚未记录 CLI 轮换运行（下次定时触发后自动采集周期进度与历史）';
+    cycleLeft.appendChild(noneSpan);
+  }
+
+  cycleTop.appendChild(cycleLeft);
+
+  if (item.progress) {
+    const progText = document.createElement('span');
+    progText.style.color = 'var(--fg-2)';
+    progText.style.fontSize = '11.5px';
+    progText.textContent = item.progress.label;
+    cycleTop.appendChild(progText);
+  }
+
+  cycleBox.appendChild(cycleTop);
+
+  if (item.progress && item.progress.percent !== null) {
+    const track = document.createElement('div');
+    track.className = 'cycle-bar-track';
+    const fill = document.createElement('div');
+    const tone =
+      item.state?.last_action === 'archive_timeout'
+        ? 'danger'
+        : item.state?.last_action === 'archive_pending'
+        ? 'warn'
+        : item.progress.archived
+        ? 'ok'
+        : '';
+    fill.className = `cycle-bar-fill ${tone}`;
+    fill.style.width = `${Math.max(4, Math.min(100, item.progress.percent))}%`;
+    track.appendChild(fill);
+    cycleBox.appendChild(track);
+  }
+
+  header.appendChild(cycleBox);
+
+  // Segmented Tab Bar
+  const tabBar = document.createElement('div');
+  tabBar.className = 'tab-bar';
+  const histCount = item.state?.history?.length || 0;
+  const issueCount =
+    (item.has_sidecar && !item.reuse_conversation ? 1 : 0) +
+    (item.has_sidecar && !item.has_cli_grant ? 1 : 0);
+
+  const tabs: Array<{ id: InspectorTab; label: string; count?: number }> = [
+    { id: 'policy', label: '轮换策略' },
+    { id: 'history', label: '运行账本', count: histCount },
+    { id: 'config', label: '配置与权限', count: issueCount > 0 ? issueCount : undefined },
+  ];
+
+  for (const t of tabs) {
+    const tb = document.createElement('button');
+    tb.type = 'button';
+    tb.className = `tab-btn ${activeTab === t.id ? 'active' : ''}`;
+    tb.textContent = t.label;
+    if (t.count !== undefined) {
+      const cnt = document.createElement('span');
+      cnt.className = 'tab-count';
+      cnt.textContent = String(t.count);
+      tb.appendChild(cnt);
+    }
+    tb.onclick = () => {
+      activeTab = t.id;
+      renderDetailPane(state);
+    };
+    tabBar.appendChild(tb);
+  }
+  header.appendChild(tabBar);
+  detailPaneEl.appendChild(header);
+
+  // 2. Scrollable Body
+  const body = document.createElement('div');
+  body.className = 'inspector-body';
+  const inner = document.createElement('div');
+  inner.className = 'inspector-inner';
+
+  if (activeTab === 'policy') {
+    renderPolicyTab(inner, item, state);
+    body.appendChild(inner);
+    detailPaneEl.appendChild(body);
+    renderSaveBar(detailPaneEl, item, state);
+  } else if (activeTab === 'history') {
+    renderHistoryTab(inner, item);
+    body.appendChild(inner);
+    detailPaneEl.appendChild(body);
+  } else {
+    renderConfigTab(inner, item, state);
+    body.appendChild(inner);
+    detailPaneEl.appendChild(body);
+  }
+}
+
+/* ---------------- Tab 1: Policy Editor ---------------- */
+
+function renderPolicyTab(container: HTMLElement, item: AutomationItem, state: AppState) {
+  const draft = getDraft(item);
+
+  // Live preview element updated dynamically
+  const previewValEl = document.createElement('span');
+  previewValEl.className = 'preview-value';
+
+  const syncDirtyIndicators = () => {
+    previewValEl.textContent = computePreview(draft.titlePrefix, everyFromDraft(draft), state.today);
+    renderMasterList(state);
+    const bar = detailPaneEl.querySelector('.save-bar');
+    if (bar) {
+      bar.remove();
+      renderSaveBar(detailPaneEl, item, state);
+    }
+  };
+
+  // Section 1: Cadence
+  const secCadence = document.createElement('div');
+  secCadence.className = 'form-section';
+  secCadence.innerHTML = `
+    <div class="section-title">归档周期</div>
+    <div class="section-desc">达到周期末尾的运行完成后，会在会话自然空闲时自动归档，下次定时触发自动开启新会话。</div>
+  `;
+
+  const seg = document.createElement('div');
+  seg.className = 'segmented';
+
+  const customRow = document.createElement('div');
+  customRow.className = 'custom-days-row';
+
+  const modes: Array<{ key: CadenceMode; label: string }> = [
+    { key: 'weekly', label: '每周' },
+    { key: 'monthly', label: '每月' },
+    { key: 'days', label: '每 N 天' },
+    { key: 'off', label: '暂停归档' },
+  ];
+
+  const segBtns: Record<string, HTMLButtonElement> = {};
+  const dayChips: Array<{ days: number; el: HTMLButtonElement }> = [];
+
+  const syncModeControls = () => {
+    for (const m of modes) {
+      segBtns[m.key].classList.toggle('active', draft.mode === m.key);
+    }
+    customRow.style.display = draft.mode === 'days' ? 'flex' : 'none';
+    for (const c of dayChips) {
+      c.el.classList.toggle('active', draft.mode === 'days' && draft.customDays === c.days);
+    }
+  };
+
+  for (const m of modes) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'seg-btn';
+    b.textContent = m.label;
+    b.onclick = () => {
+      draft.mode = m.key;
+      syncModeControls();
+      syncDirtyIndicators();
+    };
+    segBtns[m.key] = b;
+    seg.appendChild(b);
+  }
+  secCadence.appendChild(seg);
+
+  const dayInput = document.createElement('input');
+  dayInput.type = 'number';
+  dayInput.min = '1';
+  dayInput.max = '365';
+  dayInput.className = 'num-input';
+  dayInput.value = String(draft.customDays);
+  dayInput.oninput = () => {
+    const v = parseInt(dayInput.value, 10);
+    if (!Number.isNaN(v) && v >= 1) {
+      draft.customDays = v;
+      syncModeControls();
+      syncDirtyIndicators();
+    }
+  };
+
+  const dayUnit = document.createElement('span');
+  dayUnit.style.fontSize = '12px';
+  dayUnit.style.color = 'var(--fg-2)';
+  dayUnit.textContent = '天 / 轮换';
+
+  customRow.appendChild(dayInput);
+  customRow.appendChild(dayUnit);
+
+  for (const preset of [3, 7, 10, 14, 30]) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip';
+    chip.textContent = `${preset}d`;
+    chip.onclick = () => {
+      draft.mode = 'days';
+      draft.customDays = preset;
+      dayInput.value = String(preset);
+      syncModeControls();
+      syncDirtyIndicators();
+    };
+    dayChips.push({ days: preset, el: chip });
+    customRow.appendChild(chip);
+  }
+  secCadence.appendChild(customRow);
+  container.appendChild(secCadence);
+
+  // Section 2: Title Prefix + Live Preview
+  const secTitle = document.createElement('div');
+  secTitle.className = 'form-section';
+  secTitle.innerHTML = `
+    <div class="section-title">周期标题前缀</div>
+    <div class="section-desc">留空则不自动修改会话标题；填写后按归档周期自动拼接日期窗口。</div>
+  `;
+
+  const prefixInput = document.createElement('input');
+  prefixInput.type = 'text';
+  prefixInput.className = 'text-input';
+  prefixInput.placeholder = '例如：每日 AI Infra 雷达';
+  prefixInput.value = draft.titlePrefix;
+  prefixInput.oninput = () => {
+    draft.titlePrefix = prefixInput.value;
+    syncDirtyIndicators();
+  };
+  secTitle.appendChild(prefixInput);
+
+  const previewBox = document.createElement('div');
+  previewBox.className = 'preview-box';
+  const prevLeft = document.createElement('div');
+  prevLeft.innerHTML = '<span class="preview-label">标题预览：</span>';
+  prevLeft.appendChild(previewValEl);
+  previewBox.appendChild(prevLeft);
+
+  const prevRight = document.createElement('span');
+  prevRight.className = 'mono';
+  prevRight.style.color = 'var(--fg-3)';
+  prevRight.textContent = state.today;
+  previewBox.appendChild(prevRight);
+
+  secTitle.appendChild(previewBox);
+  container.appendChild(secTitle);
+
+  // Section 3: Collapsible Advanced Settings
+  const hasCustomAdvanced = draft.runIntervalDays !== 1 || Boolean(draft.timezone.trim());
+  if (hasCustomAdvanced) advancedExpanded.add(item.id);
+  const isAdvOpen = advancedExpanded.has(item.id);
+
+  const fold = document.createElement('div');
+  fold.className = 'foldout';
+
+  const foldBtn = document.createElement('button');
+  foldBtn.type = 'button';
+  foldBtn.className = 'foldout-toggle';
+
+  const foldBody = document.createElement('div');
+  foldBody.className = 'foldout-body';
+  foldBody.style.display = isAdvOpen ? 'grid' : 'none';
+
+  const updateFoldLabel = (open: boolean) => {
+    const summaryParts: string[] = [];
+    if (draft.runIntervalDays !== 1) summaryParts.push(`间隔 ${draft.runIntervalDays}d`);
+    if (draft.timezone.trim()) summaryParts.push(`时区 ${draft.timezone.trim()}`);
+    const extra = summaryParts.length ? `（${summaryParts.join(' · ')}）` : '（运行间隔 / 时区覆盖）';
+    foldBtn.innerHTML = `<span>高级选项 ${extra}</span><span>${open ? '▲' : '▼'}</span>`;
+  };
+  updateFoldLabel(isAdvOpen);
+
+  foldBtn.onclick = () => {
+    if (advancedExpanded.has(item.id)) {
+      advancedExpanded.delete(item.id);
+      foldBody.style.display = 'none';
+      updateFoldLabel(false);
+    } else {
+      advancedExpanded.add(item.id);
+      foldBody.style.display = 'grid';
+      updateFoldLabel(true);
+    }
+  };
+  fold.appendChild(foldBtn);
+
+  // Advanced field 1: run_interval_days
+  const intervalField = document.createElement('div');
+  intervalField.className = 'field-stack';
+  intervalField.innerHTML = '<label class="field-label">运行间隔天数（周频任务建议设 7）</label>';
+  const intervalWrap = document.createElement('div');
+  intervalWrap.style.display = 'flex';
+  intervalWrap.style.alignItems = 'center';
+  intervalWrap.style.gap = '6px';
+
+  const intInput = document.createElement('input');
+  intInput.type = 'number';
+  intInput.min = '1';
+  intInput.max = '90';
+  intInput.className = 'num-input';
+  intInput.value = String(draft.runIntervalDays);
+  intInput.oninput = () => {
+    const v = parseInt(intInput.value, 10);
+    if (!Number.isNaN(v) && v >= 1) {
+      draft.runIntervalDays = v;
+      updateFoldLabel(true);
+      syncDirtyIndicators();
+    }
+  };
+  intervalWrap.appendChild(intInput);
+
+  for (const iv of [
+    { d: 1, label: '每日 (1d)' },
+    { d: 7, label: '每周 (7d)' },
+  ]) {
+    const c = document.createElement('button');
+    c.type = 'button';
+    c.className = `chip ${draft.runIntervalDays === iv.d ? 'active' : ''}`;
+    c.textContent = iv.label;
+    c.onclick = () => {
+      draft.runIntervalDays = iv.d;
+      intInput.value = String(iv.d);
+      updateFoldLabel(true);
+      syncDirtyIndicators();
+      // update active classes
+      intervalWrap.querySelectorAll('.chip').forEach((el) => el.classList.remove('active'));
+      c.classList.add('active');
+    };
+    intervalWrap.appendChild(c);
+  }
+  intervalField.appendChild(intervalWrap);
+  foldBody.appendChild(intervalField);
+
+  // Advanced field 2: timezone override
+  const tzField = document.createElement('div');
+  tzField.className = 'field-stack';
+  tzField.innerHTML = `<label class="field-label">单任务时区覆盖（留空则沿用 ${state.timezone}）</label>`;
+  const tzInput = document.createElement('input');
+  tzInput.type = 'text';
+  tzInput.className = 'text-input mono';
+  tzInput.placeholder = state.timezone;
+  tzInput.value = draft.timezone;
+  tzInput.oninput = () => {
+    draft.timezone = tzInput.value;
+    updateFoldLabel(true);
+    syncDirtyIndicators();
+  };
+  tzField.appendChild(tzInput);
+  foldBody.appendChild(tzField);
+
+  fold.appendChild(foldBody);
+  container.appendChild(fold);
+
+  syncModeControls();
+  previewValEl.textContent = computePreview(draft.titlePrefix, everyFromDraft(draft), state.today);
+}
+
+function renderSaveBar(parent: HTMLElement, item: AutomationItem, state: AppState) {
+  const dirty = isTaskDirty(item);
+  const bar = document.createElement('div');
+  bar.className = 'save-bar';
+
+  const left = document.createElement('div');
+  left.className = `save-bar-left ${dirty ? 'dirty' : ''}`;
+  if (dirty) {
+    left.textContent = '● 有未保存的策略修改（快捷键 ⌘S 保存）';
+  } else if (!item.configured) {
+    left.textContent = `当前未配置自定义策略（默认沿用全局 ${state.default_every}）`;
+  } else {
+    left.textContent = `已同步至 ${state.config_path}`;
+  }
+  bar.appendChild(left);
+
+  const right = document.createElement('div');
+  right.className = 'save-bar-right';
+
+  if (item.configured) {
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.className = 'btn btn-danger-ghost';
+    rmBtn.textContent = '移除策略';
+    rmBtn.onclick = () => void removeTaskPolicy(item);
+    right.appendChild(rmBtn);
+  }
+
+  const discardBtn = document.createElement('button');
+  discardBtn.type = 'button';
+  discardBtn.className = 'btn';
+  discardBtn.textContent = '放弃';
+  discardBtn.disabled = !dirty;
+  discardBtn.onclick = () => {
+    drafts.delete(item.id);
+    renderMasterList(state);
+    renderDetailPane(state);
+  };
+  right.appendChild(discardBtn);
+
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'btn btn-primary';
+  saveBtn.textContent = item.configured ? '保存更改' : '启用策略并保存';
+  saveBtn.disabled = !dirty && item.configured;
+  saveBtn.onclick = () => void saveCurrentTask(item);
+  right.appendChild(saveBtn);
+
+  bar.appendChild(right);
+  parent.appendChild(bar);
+}
+
+/* ---------------- Tab 2: Run History ---------------- */
+
+function renderHistoryTab(container: HTMLElement, item: AutomationItem) {
+  const history = item.state?.history || [];
+  if (!history.length) {
+    container.innerHTML = `
+      <div class="empty-state">
+        暂无 CLI 轮换运行记录。<br/>
+        等待下次定时触发，或在终端试跑 <span class="mono">agy-automation run --task ${item.id}</span> 后自动写入账本。
+      </div>
+    `;
+    return;
+  }
+
+  const sec = document.createElement('div');
+  sec.className = 'form-section';
+  sec.innerHTML = `<div class="section-title">最近 ${history.length} 次轮换记录</div>`;
+
+  const list = document.createElement('div');
+  list.className = 'history-table';
+
+  for (const h of history) {
+    const row = document.createElement('div');
+    row.className = 'history-item';
+
+    const top = document.createElement('div');
+    top.className = 'history-item-top';
+
+    const left = document.createElement('div');
+    left.className = 'history-item-left';
+
+    const act = actionBadgeInfo(h.action);
+    const pill = document.createElement('span');
+    pill.className = `pill ${act.cls}`;
+    pill.textContent = act.label;
+    left.appendChild(pill);
+
+    const reasonEl = document.createElement('span');
+    reasonEl.className = 'history-reason';
+    reasonEl.textContent = translateReason(h.reason);
+    left.appendChild(reasonEl);
+
+    const timeEl = document.createElement('span');
+    timeEl.className = 'mono';
+    timeEl.style.color = 'var(--fg-3)';
+    timeEl.textContent = formatRunTime(h.run_at);
+
+    top.appendChild(left);
+    top.appendChild(timeEl);
+    row.appendChild(top);
+
+    const sub = document.createElement('div');
+    sub.className = 'history-sub';
+
+    const subLeft = document.createElement('div');
+    subLeft.style.display = 'flex';
+    subLeft.style.alignItems = 'center';
+    subLeft.style.gap = '8px';
+    subLeft.style.flexWrap = 'wrap';
+
+    if (h.title) {
+      const tSpan = document.createElement('span');
+      tSpan.textContent = h.title;
+      tSpan.style.color = 'var(--fg-2)';
+      subLeft.appendChild(tSpan);
+    }
+
+    if (h.conversation_id) {
+      const cidBtn = document.createElement('button');
+      cidBtn.type = 'button';
+      cidBtn.className = 'conv-link-chip';
+      cidBtn.title = `点击复制会话 ID: ${h.conversation_id}`;
+      cidBtn.textContent = `${h.conversation_id.slice(0, 8)} ⧉`;
+      cidBtn.onclick = () => void copyText(h.conversation_id!, '会话 ID');
+      subLeft.appendChild(cidBtn);
+    }
+
+    const subRight = document.createElement('span');
+    subRight.className = 'mono';
+    subRight.textContent = `${h.every || '-'} · ${h.reason || ''}`;
+
+    sub.appendChild(subLeft);
+    sub.appendChild(subRight);
+    row.appendChild(sub);
+
+    list.appendChild(row);
+  }
+
+  sec.appendChild(list);
+  container.appendChild(sec);
+}
+
+/* ---------------- Tab 3: Config & Permissions ---------------- */
+
+function renderConfigTab(container: HTMLElement, item: AutomationItem, state: AppState) {
+  // 1. Health diagnostics banner
+  const warnings: string[] = [];
+  if (!item.has_sidecar) {
+    warnings.push('未在 sidecars 目录下发现对应的 sidecar.json（可能是历史残留配置）。');
+  } else {
+    if (!item.reuse_conversation) {
+      warnings.push('sidecar.json 未开启 --reuse-conversation：每次定时都会新建会话，周期轮换归档不会生效。');
+    }
+    if (!item.has_cli_grant) {
+      warnings.push(`agent_permissions.access_grants 中尚未放行 agy-automation CLI，后台定时执行时会被自动拒绝。`);
+    }
+  }
+
+  const banner = document.createElement('div');
+  banner.className = `alert-banner ${warnings.length === 0 ? 'ok' : ''}`;
+  if (warnings.length === 0) {
+    banner.textContent = '✓ 配置健康：已启用 --reuse-conversation，且已放行 agy-automation CLI 权限。';
+  } else {
+    banner.innerHTML = warnings.map((w) => `<div>⚠ ${w}</div>`).join('');
+  }
+  container.appendChild(banner);
+
+  // 2. Quick CLI Utilities
+  const cliSec = document.createElement('div');
+  cliSec.className = 'form-section';
+  cliSec.innerHTML = '<div class="section-title">快捷排障命令</div>';
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'cli-toolbar';
+
+  const cliBin = state.cli_path || 'agy-automation';
+  const dryRunCmd = `${cliBin} run --task ${item.id} --dry-run --json`;
+  const forceCmd = `${cliBin} run --task ${item.id} --force`;
+
+  const btnDry = document.createElement('button');
+  btnDry.type = 'button';
+  btnDry.className = 'btn';
+  btnDry.textContent = '复制 dry-run 试跑命令';
+  btnDry.onclick = () => void copyText(dryRunCmd, 'dry-run 试跑命令');
+  toolbar.appendChild(btnDry);
+
+  const btnForce = document.createElement('button');
+  btnForce.type = 'button';
+  btnForce.className = 'btn';
+  btnForce.textContent = '复制 --force 强制归档命令';
+  btnForce.onclick = () => void copyText(forceCmd, '强制归档命令');
+  toolbar.appendChild(btnForce);
+
+  if (item.sidecar_path) {
+    const btnPath = document.createElement('button');
+    btnPath.type = 'button';
+    btnPath.className = 'btn';
+    btnPath.textContent = '复制 sidecar.json 路径';
+    btnPath.onclick = () => void copyText(item.sidecar_path, '配置路径');
+    toolbar.appendChild(btnPath);
+  }
+
+  cliSec.appendChild(toolbar);
+  container.appendChild(cliSec);
+
+  // 3. Permissions whitelist
+  const grantsSec = document.createElement('div');
+  grantsSec.className = 'form-section';
+  grantsSec.innerHTML = `<div class="section-title">权限白名单（${item.access_grants.length}）</div>`;
+  if (item.access_grants.length) {
+    const wrap = document.createElement('div');
+    wrap.className = 'grants-wrap';
+    for (const g of item.access_grants) {
+      const tag = document.createElement('span');
+      tag.className = 'grant-tag';
+      tag.textContent = g;
+      wrap.appendChild(tag);
+    }
+    grantsSec.appendChild(wrap);
+  } else {
+    const emptyG = document.createElement('div');
+    emptyG.style.color = 'var(--fg-3)';
+    emptyG.style.fontSize = '12px';
+    emptyG.textContent = '未配置 access_grants。';
+    grantsSec.appendChild(emptyG);
+  }
+  container.appendChild(grantsSec);
+
+  // 4. Prompt preview
+  if (item.prompt_preview) {
+    const pSec = document.createElement('div');
+    pSec.className = 'form-section';
+    pSec.innerHTML = '<div class="section-title">任务 Prompt 摘要</div>';
+    const box = document.createElement('div');
+    box.className = 'code-box';
+    box.textContent = item.prompt_preview;
+    pSec.appendChild(box);
+    container.appendChild(pSec);
+  }
+
+  // 5. Collapsible full sidecar.json
+  if (item.sidecar_json) {
+    const isOpen = jsonExpanded.has(item.id);
+    const fold = document.createElement('div');
+    fold.className = 'foldout';
+
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'foldout-toggle';
+    toggle.innerHTML = `<span>完整 sidecar.json</span><span>${isOpen ? '▲' : '▼'}</span>`;
+
+    const preWrap = document.createElement('div');
+    preWrap.style.display = isOpen ? 'block' : 'none';
+    preWrap.style.padding = '10px 12px';
+    preWrap.style.borderTop = '1px solid var(--border-soft)';
+
+    const pre = document.createElement('div');
+    pre.className = 'code-box';
+    pre.style.maxHeight = '340px';
+    pre.textContent = item.sidecar_json;
+    preWrap.appendChild(pre);
+
+    toggle.onclick = () => {
+      if (jsonExpanded.has(item.id)) {
+        jsonExpanded.delete(item.id);
+        preWrap.style.display = 'none';
+        toggle.innerHTML = '<span>完整 sidecar.json</span><span>▼</span>';
+      } else {
+        jsonExpanded.add(item.id);
+        preWrap.style.display = 'block';
+        toggle.innerHTML = '<span>完整 sidecar.json</span><span>▲</span>';
+      }
+    };
+
+    fold.appendChild(toggle);
+    fold.appendChild(preWrap);
+    container.appendChild(fold);
+  }
+}
+
+/* ---------------- Root Render ---------------- */
+
+function render(state: AppState) {
+  currentState = state;
+  if (!selectedTaskId || !state.automations.some((a) => a.id === selectedTaskId)) {
+    selectedTaskId = state.automations[0]?.id ?? null;
+  }
+
+  topSummaryEl.innerHTML = `
+    <span><strong>${state.summary.total}</strong> 任务</span>
+    <span>·</span>
+    <span><strong>${state.summary.active_rotation_count}</strong> 自动轮换</span>
+    <span>·</span>
+    <span class="mono">${state.timezone}</span>
+    <span>·</span>
+    <span class="mono">${state.today}</span>
+  `;
+
+  renderMasterList(state);
+  renderDetailPane(state);
+}
+
+/* ---------------- Global Listeners & Boot ---------------- */
+
 refreshBtn.onclick = () => void reloadState(false);
+settingsBtn.onclick = () => openSettingsModal();
+closeSettingsBtn.onclick = () => closeSettingsModal();
+cancelSettingsBtn.onclick = () => closeSettingsModal();
+saveSettingsBtn.onclick = () => void saveGlobalSettings();
+settingsModalEl.onclick = (e) => {
+  if (e.target === settingsModalEl) closeSettingsModal();
+};
+copyCfgPathBtn.onclick = () => {
+  if (currentState) void copyText(currentState.config_path, '配置文件路径');
+};
+copyStatePathBtn.onclick = () => {
+  if (currentState) void copyText(currentState.state_path, '运行账本路径');
+};
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && settingsModalEl.classList.contains('open')) {
+    closeSettingsModal();
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+    if (currentState && selectedTaskId && activeTab === 'policy') {
+      const item = currentState.automations.find((a) => a.id === selectedTaskId);
+      if (item && isTaskDirty(item)) {
+        e.preventDefault();
+        void saveCurrentTask(item);
+      }
+    }
+    return;
+  }
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || settingsModalEl.classList.contains('open')) {
+    return;
+  }
+  if (!currentState || !currentState.automations.length) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const list = currentState.automations;
+    const idx = list.findIndex((a) => a.id === selectedTaskId);
+    const nextIdx =
+      e.key === 'ArrowDown'
+        ? (idx + 1) % list.length
+        : (idx - 1 + list.length) % list.length;
+    selectedTaskId = list[nextIdx].id;
+    renderMasterList(currentState);
+    renderDetailPane(currentState);
+  }
+});
 
 // Register handlers BEFORE connect() per MCP Apps lifecycle rules.
 app.ontoolinput = () => {
-  subtitleEl.textContent = '正在加载定时自动化列表…';
+  topSummaryEl.textContent = '正在加载定时自动化列表…';
 };
 
 app.ontoolresult = (result) => {

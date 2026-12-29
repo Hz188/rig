@@ -224,7 +224,7 @@ def format_period_title(
     return f"{title_prefix} · {create_date.isoformat()}"
 
 
-def format_cron_human(schedule: str) -> str:
+def format_cron_human(schedule: str, include_tz: bool = True) -> str:
     if not schedule or schedule == "-":
         return "-"
     parts = schedule.strip().split()
@@ -247,7 +247,7 @@ def format_cron_human(schedule: str) -> str:
             desc = " ".join(parts)
     else:
         desc = " ".join(parts)
-    return f"{desc} ({tz_label})" if tz_label else desc
+    return f"{desc} ({tz_label})" if (include_tz and tz_label) else desc
 
 
 def build_state() -> Dict[str, Any]:
@@ -277,6 +277,7 @@ def build_state() -> Dict[str, Any]:
                     "description": f"JSON 解析错误: {exc}",
                     "schedule": "-",
                     "schedule_human": "-",
+                    "schedule_short": "-",
                     "reuse_conversation": False,
                     "has_sidecar": True,
                     "has_cli_grant": False,
@@ -301,7 +302,8 @@ def build_state() -> Dict[str, Any]:
                 "display_name": raw.get("display_name") or sid,
                 "description": raw.get("description") or "",
                 "schedule": schedule,
-                "schedule_human": format_cron_human(schedule),
+                "schedule_human": format_cron_human(schedule, include_tz=True),
+                "schedule_short": format_cron_human(schedule, include_tz=False),
                 "reuse_conversation": reuse,
                 "has_sidecar": True,
                 "has_cli_grant": has_cli_grant,
@@ -323,6 +325,7 @@ def build_state() -> Dict[str, Any]:
                 "description": "",
                 "schedule": "-",
                 "schedule_human": "未发现对应 sidecar",
+                "schedule_short": "未配置",
                 "reuse_conversation": False,
                 "has_sidecar": False,
                 "has_cli_grant": False,
