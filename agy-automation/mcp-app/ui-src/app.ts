@@ -93,15 +93,164 @@ interface TaskDraft {
   model: string;
 }
 
-const MODEL_PRESETS: Array<{ value: string; label: string }> = [
-  { value: '', label: '默认 (flash)' },
-  { value: 'flash_lite', label: 'flash_lite' },
-  { value: 'pro', label: 'pro' },
-  { value: 'gemini-4-neon-high', label: 'neon-high' },
-  { value: 'gemini-4-neon-medium', label: 'neon-medium' },
-  { value: 'gemini-4-carbon-high', label: 'carbon-high' },
-  { value: 'gemini-4-hydrogen-high', label: 'hydrogen-high' },
+type ModelProvider = 'gemini' | 'claude' | 'none';
+
+interface ModelVariant {
+  id: string;
+  effort: string;
+}
+
+interface ModelFamily {
+  key: string;
+  name: string;
+  provider: ModelProvider;
+  defaultEffort?: string;
+  directId?: string;
+  variants?: ModelVariant[];
+}
+
+const MODEL_CATALOG: ModelFamily[] = [
+  {
+    key: 'neon',
+    name: 'Gemini Neon',
+    provider: 'gemini',
+    defaultEffort: 'High',
+    variants: [
+      { id: 'gemini-4-neon-low', effort: 'Low' },
+      { id: 'gemini-4-neon-medium', effort: 'Medium' },
+      { id: 'gemini-4-neon-high', effort: 'High' },
+      { id: 'gemini-4-neon-xhigh', effort: 'XHigh' },
+    ],
+  },
+  {
+    key: 'carbon',
+    name: 'Gemini Carbon',
+    provider: 'gemini',
+    defaultEffort: 'Medium',
+    variants: [
+      { id: 'gemini-4-carbon-low', effort: 'Low' },
+      { id: 'gemini-4-carbon-medium', effort: 'Medium' },
+      { id: 'gemini-4-carbon-high', effort: 'High' },
+    ],
+  },
+  {
+    key: 'helium',
+    name: 'Gemini Helium',
+    provider: 'gemini',
+    defaultEffort: 'Medium',
+    variants: [
+      { id: 'gemini-helium-low', effort: 'Low' },
+      { id: 'gemini-helium-medium', effort: 'Medium' },
+      { id: 'gemini-helium-high', effort: 'High' },
+      { id: 'gemini-helium-xhigh', effort: 'XHigh' },
+    ],
+  },
+  {
+    key: 'hydrogen',
+    name: 'Gemini Hydrogen',
+    provider: 'gemini',
+    defaultEffort: 'Medium',
+    variants: [
+      { id: 'gemini-4-hydrogen-low', effort: 'Low' },
+      { id: 'gemini-4-hydrogen-medium', effort: 'Medium' },
+      { id: 'gemini-4-hydrogen-high', effort: 'High' },
+      { id: 'gemini-4-hydrogen-xhigh', effort: 'XHigh' },
+    ],
+  },
+  {
+    key: 'orch-neon',
+    name: 'Orchestrator (Neon)',
+    provider: 'none',
+    directId: 'gemini-pro-orchestrator-neon',
+  },
+  {
+    key: 'orch-carbon',
+    name: 'Orchestrator (Carbon)',
+    provider: 'none',
+    directId: 'gemini-pro-orchestrator',
+  },
+  {
+    key: 'claude-opus',
+    name: 'Claude Opus 5.5',
+    provider: 'claude',
+    defaultEffort: 'Medium',
+    variants: [
+      { id: 'claude-opus-5-5-low', effort: 'Low' },
+      { id: 'claude-opus-5-5-medium', effort: 'Medium' },
+      { id: 'claude-opus-5-5-high', effort: 'High' },
+    ],
+  },
+  {
+    key: 'claude-sonnet',
+    name: 'Claude Sonnet 5.5',
+    provider: 'claude',
+    defaultEffort: 'Medium',
+    variants: [
+      { id: 'claude-sonnet-5-5-low', effort: 'Low' },
+      { id: 'claude-sonnet-5-5-medium', effort: 'Medium' },
+      { id: 'claude-sonnet-5-5-high', effort: 'High' },
+    ],
+  },
 ];
+
+const GEMINI_SPARKLE_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="gSpark" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbc04"/>
+      <stop offset="36%" stop-color="#ea4335"/>
+      <stop offset="68%" stop-color="#4285f4"/>
+      <stop offset="100%" stop-color="#34a853"/>
+    </linearGradient>
+  </defs>
+  <path d="M12 2C12.8 7.5 16.5 11.2 22 12C16.5 12.8 12.8 16.5 12 22C11.2 16.5 7.5 12.8 2 12C7.5 11.2 11.2 7.5 12 2Z" fill="url(#gSpark)"/>
+</svg>`;
+
+const CLAUDE_BURST_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+  <g stroke="#d97757" stroke-width="2" stroke-linecap="round">
+    <line x1="12" y1="3" x2="12" y2="21"/>
+    <line x1="3" y1="12" x2="21" y2="12"/>
+    <line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/>
+    <line x1="18.4" y1="5.6" x2="5.6" y2="18.4"/>
+    <line x1="8.5" y1="3.7" x2="15.5" y2="20.3"/>
+    <line x1="20.3" y1="8.5" x2="3.7" y2="15.5"/>
+  </g>
+</svg>`;
+
+const CHECK_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8.4L6.4 11.6L12.8 4.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const CHEVRON_RIGHT_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const CHEVRON_DOWN_SVG = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+function providerIconHtml(provider: ModelProvider): string {
+  if (provider === 'gemini') return GEMINI_SPARKLE_SVG;
+  if (provider === 'claude') return CLAUDE_BURST_SVG;
+  return '';
+}
+
+function describeModel(modelId: string): { provider: ModelProvider; name: string; effort: string; familyKey?: string } {
+  const clean = (modelId || '').trim();
+  if (!clean) {
+    return { provider: 'gemini', name: 'Default', effort: 'Flash' };
+  }
+  for (const fam of MODEL_CATALOG) {
+    if (fam.directId && fam.directId === clean) {
+      return { provider: fam.provider, name: fam.name, effort: '', familyKey: fam.key };
+    }
+    if (fam.variants) {
+      const hit = fam.variants.find((v) => v.id === clean);
+      if (hit) {
+        return { provider: fam.provider, name: fam.name, effort: hit.effort, familyKey: fam.key };
+      }
+    }
+  }
+  if (clean === 'flash') return { provider: 'gemini', name: 'Flash', effort: 'Tier' };
+  if (clean === 'flash_lite') return { provider: 'gemini', name: 'Flash Lite', effort: 'Tier' };
+  if (clean === 'pro') return { provider: 'gemini', name: 'Pro', effort: 'Tier' };
+  return {
+    provider: clean.startsWith('claude') ? 'claude' : clean.startsWith('gemini') ? 'gemini' : 'none',
+    name: clean,
+    effort: '',
+  };
+}
 
 const app = new App({ name: 'agy-automation', version: '0.3.0' }, {});
 let currentState: AppState | null = null;
@@ -110,8 +259,212 @@ let activeTab: InspectorTab = 'policy';
 let busy = false;
 let toastTimer: number | null = null;
 let advancedExpanded = new Set<string>();
+let customModelOpen = new Set<string>();
 let sidecarPaneOpen = false;
 const drafts = new Map<string, TaskDraft>();
+
+// Floating Model Dropdown state
+let activeMenuEl: HTMLElement | null = null;
+let activeSubmenuEl: HTMLElement | null = null;
+let activeTriggerEl: HTMLElement | null = null;
+let submenuCloseTimer: number | null = null;
+
+function closeModelDropdown() {
+  if (submenuCloseTimer !== null) {
+    window.clearTimeout(submenuCloseTimer);
+    submenuCloseTimer = null;
+  }
+  if (activeSubmenuEl) {
+    activeSubmenuEl.remove();
+    activeSubmenuEl = null;
+  }
+  if (activeMenuEl) {
+    activeMenuEl.remove();
+    activeMenuEl = null;
+  }
+  if (activeTriggerEl) {
+    activeTriggerEl.classList.remove('open');
+    activeTriggerEl = null;
+  }
+}
+
+function openModelDropdown(
+  anchor: HTMLElement,
+  currentModelId: string,
+  onSelect: (newModelId: string) => void,
+) {
+  if (activeTriggerEl === anchor && activeMenuEl) {
+    closeModelDropdown();
+    return;
+  }
+  closeModelDropdown();
+
+  activeTriggerEl = anchor;
+  anchor.classList.add('open');
+
+  const menu = document.createElement('div');
+  menu.className = 'model-menu-portal';
+  menu.innerHTML = '<div class="model-menu-title">Model</div>';
+
+  const currentInfo = describeModel(currentModelId);
+  const rowEls = new Map<string, HTMLButtonElement>();
+
+  const clearSubmenu = () => {
+    if (activeSubmenuEl) {
+      activeSubmenuEl.remove();
+      activeSubmenuEl = null;
+    }
+    rowEls.forEach((el) => el.classList.remove('hovered'));
+  };
+
+  const scheduleCloseSubmenu = () => {
+    if (submenuCloseTimer !== null) window.clearTimeout(submenuCloseTimer);
+    submenuCloseTimer = window.setTimeout(() => {
+      clearSubmenu();
+    }, 150);
+  };
+
+  const cancelCloseSubmenu = () => {
+    if (submenuCloseTimer !== null) {
+      window.clearTimeout(submenuCloseTimer);
+      submenuCloseTimer = null;
+    }
+  };
+
+  const showSubmenu = (fam: ModelFamily, rowBtn: HTMLButtonElement) => {
+    cancelCloseSubmenu();
+    clearSubmenu();
+    if (!fam.variants || !fam.variants.length) return;
+
+    rowBtn.classList.add('hovered');
+    const sub = document.createElement('div');
+    sub.className = 'model-submenu-portal';
+    sub.innerHTML = `<div class="model-submenu-head">${fam.name}</div>`;
+
+    for (const v of fam.variants) {
+      const sb = document.createElement('button');
+      sb.type = 'button';
+      const isSelected = currentModelId.trim() === v.id;
+      sb.className = `model-submenu-row ${isSelected ? 'active' : ''}`;
+      sb.innerHTML = `<span>${v.effort}</span><span class="model-row-right">${isSelected ? CHECK_SVG : ''}</span>`;
+      sb.onclick = (e) => {
+        e.stopPropagation();
+        closeModelDropdown();
+        onSelect(v.id);
+      };
+      sub.appendChild(sb);
+    }
+
+    sub.onmouseenter = () => cancelCloseSubmenu();
+    sub.onmouseleave = () => scheduleCloseSubmenu();
+
+    document.body.appendChild(sub);
+    activeSubmenuEl = sub;
+
+    const rowRect = rowBtn.getBoundingClientRect();
+    const subRect = sub.getBoundingClientRect();
+    const spaceRight = window.innerWidth - rowRect.right;
+    const left = spaceRight >= subRect.width + 10 ? rowRect.right + 4 : Math.max(8, rowRect.left - subRect.width - 4);
+    const top = Math.min(window.innerHeight - subRect.height - 10, Math.max(8, rowRect.top - 4));
+    sub.style.left = `${left}px`;
+    sub.style.top = `${top}px`;
+  };
+
+  for (const fam of MODEL_CATALOG) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'model-menu-row';
+    const isFamActive = currentInfo.familyKey === fam.key;
+    const shownEffort = isFamActive ? currentInfo.effort : (fam.defaultEffort || '');
+
+    const main = document.createElement('span');
+    main.className = 'model-row-main';
+    main.innerHTML = `
+      <span class="model-icon-slot">${providerIconHtml(fam.provider)}</span>
+      <span class="model-row-label">${fam.name}</span>
+      ${shownEffort ? `<span class="model-row-effort">${shownEffort}</span>` : ''}
+    `;
+
+    const right = document.createElement('span');
+    right.className = 'model-row-right';
+    if (fam.variants && fam.variants.length) {
+      right.innerHTML = isFamActive ? CHECK_SVG : CHEVRON_RIGHT_SVG;
+    } else {
+      right.innerHTML = isFamActive ? CHECK_SVG : '';
+    }
+
+    row.appendChild(main);
+    row.appendChild(right);
+
+    if (fam.variants && fam.variants.length) {
+      row.onmouseenter = () => showSubmenu(fam, row);
+      row.onmouseleave = () => scheduleCloseSubmenu();
+      row.onclick = (e) => {
+        e.stopPropagation();
+        showSubmenu(fam, row);
+      };
+    } else if (fam.directId) {
+      row.onmouseenter = () => {
+        cancelCloseSubmenu();
+        clearSubmenu();
+      };
+      row.onclick = (e) => {
+        e.stopPropagation();
+        closeModelDropdown();
+        onSelect(fam.directId!);
+      };
+    }
+
+    rowEls.set(fam.key, row);
+    menu.appendChild(row);
+  }
+
+  // Divider + Default (Flash)
+  const sep = document.createElement('div');
+  sep.className = 'model-menu-sep';
+  menu.appendChild(sep);
+
+  const defRow = document.createElement('button');
+  defRow.type = 'button';
+  defRow.className = 'model-menu-row';
+  const isDefault = currentModelId.trim() === '';
+  defRow.innerHTML = `
+    <span class="model-row-main">
+      <span class="model-icon-slot">${GEMINI_SPARKLE_SVG}</span>
+      <span class="model-row-label">Default</span>
+      <span class="model-row-effort">Flash</span>
+    </span>
+    <span class="model-row-right">${isDefault ? CHECK_SVG : ''}</span>
+  `;
+  defRow.onmouseenter = () => {
+    cancelCloseSubmenu();
+    clearSubmenu();
+  };
+  defRow.onclick = (e) => {
+    e.stopPropagation();
+    closeModelDropdown();
+    onSelect('');
+  };
+  menu.appendChild(defRow);
+
+  document.body.appendChild(menu);
+  activeMenuEl = menu;
+
+  // Smart positioning inside viewport
+  const rect = anchor.getBoundingClientRect();
+  const mRect = menu.getBoundingClientRect();
+  const spaceBelow = window.innerHeight - rect.bottom;
+  const top =
+    spaceBelow >= mRect.height + 12
+      ? rect.bottom + 6
+      : Math.max(8, rect.top - mRect.height - 6);
+  const left =
+    rect.left + mRect.width <= window.innerWidth - 10
+      ? Math.max(8, rect.left)
+      : Math.max(8, window.innerWidth - mRect.width - 10);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
 
 // Global settings modal draft
 let modalEveryDraft = 'weekly';
@@ -813,17 +1166,32 @@ function renderDetailPane(state: AppState) {
   metaRow.appendChild(reusePill);
 
   if (item.has_sidecar) {
+    const curModelVal = getDraft(item).model;
+    const mInfo = describeModel(curModelVal);
     const modelPill = document.createElement('button');
     modelPill.type = 'button';
     modelPill.className = 'pill pill-model';
-    modelPill.title = '点击切换到「轮换策略」修改执行模型';
-    modelPill.textContent = `✦ ${item.model || 'flash (默认)'}`;
-    modelPill.onclick = () => {
-      activeTab = 'policy';
-      renderDetailPane(state);
-      const input = detailPaneEl.querySelector<HTMLInputElement>('#modelIdInput');
-      if (input) input.focus();
-    };
+    modelPill.title = item.can_edit_model
+      ? `点击快速切换执行模型（当前：${curModelVal || '默认 flash'}）`
+      : `当前模型：${curModelVal || '默认 flash'}`;
+    modelPill.innerHTML = `
+      ${providerIconHtml(mInfo.provider)}
+      <span>${escapeHtml(mInfo.name)}</span>
+      ${mInfo.effort ? `<span class="pill-model-effort">${escapeHtml(mInfo.effort)}</span>` : ''}
+      ${item.can_edit_model ? `<span class="model-trigger-caret">${CHEVRON_DOWN_SVG}</span>` : ''}
+    `;
+    if (item.can_edit_model) {
+      modelPill.onclick = (e) => {
+        e.stopPropagation();
+        const d = getDraft(item);
+        openModelDropdown(modelPill, d.model, (newId) => {
+          d.model = newId;
+          activeTab = 'policy';
+          renderMasterList(state);
+          renderDetailPane(state);
+        });
+      };
+    }
     metaRow.appendChild(modelPill);
   }
 
@@ -1021,52 +1389,84 @@ function renderPolicyTab(container: HTMLElement, item: AutomationItem, state: Ap
   ctrlModel.className = 'setting-control';
 
   if (item.can_edit_model) {
-    const presetBar = document.createElement('div');
-    presetBar.className = 'model-presets';
+    const pickerWrap = document.createElement('div');
+    pickerWrap.className = 'model-picker-wrap';
 
-    const modelInput = document.createElement('input');
-    modelInput.id = 'modelIdInput';
-    modelInput.type = 'text';
-    modelInput.className = 'text-input mono';
-    modelInput.placeholder = '留空使用默认 flash，或输入模型 ID（如 gemini-4-neon-xhigh）';
-    modelInput.value = draft.model;
+    const mInfo = describeModel(draft.model);
+    const triggerBtn = document.createElement('button');
+    triggerBtn.type = 'button';
+    triggerBtn.className = 'model-trigger';
+    triggerBtn.innerHTML = `
+      <span class="model-trigger-left">
+        <span class="model-icon-slot">${providerIconHtml(mInfo.provider)}</span>
+        <span class="model-trigger-name">${escapeHtml(mInfo.name)}</span>
+        ${mInfo.effort ? `<span class="model-trigger-effort">${escapeHtml(mInfo.effort)}</span>` : ''}
+      </span>
+      <span class="model-trigger-caret">${CHEVRON_DOWN_SVG}</span>
+    `;
+    triggerBtn.onclick = (e) => {
+      e.stopPropagation();
+      openModelDropdown(triggerBtn, draft.model, (newId) => {
+        draft.model = newId;
+        renderMasterList(state);
+        renderDetailPane(state);
+      });
+    };
+    pickerWrap.appendChild(triggerBtn);
 
-    const presetBtns: Array<{ value: string; el: HTMLButtonElement }> = [];
-    const syncModelChips = () => {
-      const cur = draft.model.trim();
-      for (const pb of presetBtns) {
-        pb.el.classList.toggle('active', pb.value === cur);
+    const subMeta = document.createElement('div');
+    subMeta.className = 'model-sub-meta';
+    const rawSpan = document.createElement('span');
+    rawSpan.className = 'mono';
+    rawSpan.textContent = draft.model.trim() ? `--model=${draft.model.trim()}` : '默认（省略 --model）';
+    subMeta.appendChild(rawSpan);
+
+    const isCustomOpen = customModelOpen.has(item.id);
+    const toggleCustomBtn = document.createElement('button');
+    toggleCustomBtn.type = 'button';
+    toggleCustomBtn.className = 'link-btn';
+    toggleCustomBtn.textContent = isCustomOpen ? '收起手动输入' : '手动输入 ID';
+    subMeta.appendChild(toggleCustomBtn);
+    pickerWrap.appendChild(subMeta);
+
+    const customInput = document.createElement('input');
+    customInput.id = 'modelIdInput';
+    customInput.type = 'text';
+    customInput.className = 'text-input mono';
+    customInput.style.maxWidth = '320px';
+    customInput.style.display = isCustomOpen ? 'block' : 'none';
+    customInput.placeholder = '例如 gemini-4-neon-xhigh / pro / flash_lite';
+    customInput.value = draft.model;
+    customInput.oninput = () => {
+      draft.model = customInput.value;
+      rawSpan.textContent = draft.model.trim() ? `--model=${draft.model.trim()}` : '默认（省略 --model）';
+      const ni = describeModel(draft.model);
+      triggerBtn.innerHTML = `
+        <span class="model-trigger-left">
+          <span class="model-icon-slot">${providerIconHtml(ni.provider)}</span>
+          <span class="model-trigger-name">${escapeHtml(ni.name)}</span>
+          ${ni.effort ? `<span class="model-trigger-effort">${escapeHtml(ni.effort)}</span>` : ''}
+        </span>
+        <span class="model-trigger-caret">${CHEVRON_DOWN_SVG}</span>
+      `;
+      syncDirtyIndicators();
+    };
+    pickerWrap.appendChild(customInput);
+
+    toggleCustomBtn.onclick = () => {
+      if (customModelOpen.has(item.id)) {
+        customModelOpen.delete(item.id);
+        customInput.style.display = 'none';
+        toggleCustomBtn.textContent = '手动输入 ID';
+      } else {
+        customModelOpen.add(item.id);
+        customInput.style.display = 'block';
+        toggleCustomBtn.textContent = '收起手动输入';
+        customInput.focus();
       }
     };
 
-    for (const p of MODEL_PRESETS) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'chip';
-      chip.textContent = p.label;
-      chip.title = p.value || '省略 --model，使用 Antigravity 默认 flash 档位';
-      chip.onclick = () => {
-        draft.model = p.value;
-        modelInput.value = p.value;
-        syncModelChips();
-        syncDirtyIndicators();
-      };
-      presetBtns.push({ value: p.value, el: chip });
-      presetBar.appendChild(chip);
-    }
-
-    modelInput.oninput = () => {
-      draft.model = modelInput.value;
-      syncModelChips();
-      syncDirtyIndicators();
-    };
-
-    const modelInner = document.createElement('div');
-    modelInner.className = 'setting-control-wide';
-    modelInner.appendChild(presetBar);
-    modelInner.appendChild(modelInput);
-    ctrlModel.appendChild(modelInner);
-    syncModelChips();
+    ctrlModel.appendChild(pickerWrap);
   } else {
     const noEdit = document.createElement('div');
     noEdit.style.fontSize = '12px';
@@ -1594,6 +1994,7 @@ function renderConfigTab(container: HTMLElement, item: AutomationItem, state: Ap
 /* ---------------- Root Render ---------------- */
 
 function render(state: AppState) {
+  closeModelDropdown();
   currentState = state;
   if (!selectedTaskId || !state.automations.some((a) => a.id === selectedTaskId)) {
     selectedTaskId = state.automations[0]?.id ?? null;
@@ -1631,8 +2032,27 @@ copyStatePathBtn.onclick = () => {
   if (currentState) void copyText(currentState.state_path, '运行账本路径');
 };
 
+window.addEventListener('click', (e) => {
+  if (!activeMenuEl) return;
+  const target = e.target as Node;
+  if (
+    activeMenuEl.contains(target) ||
+    (activeSubmenuEl && activeSubmenuEl.contains(target)) ||
+    (activeTriggerEl && activeTriggerEl.contains(target))
+  ) {
+    return;
+  }
+  closeModelDropdown();
+});
+
+window.addEventListener('resize', () => closeModelDropdown());
+
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    if (activeMenuEl) {
+      closeModelDropdown();
+      return;
+    }
     if (settingsModalEl.classList.contains('open')) {
       closeSettingsModal();
       return;

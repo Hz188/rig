@@ -170,10 +170,42 @@ def extract_model_from_args(s_args: List[Any]) -> str:
     return ""
 
 
+MODEL_SHORT_LABELS = {
+    "gemini-4-neon-low": "Neon Low",
+    "gemini-4-neon-medium": "Neon Med",
+    "gemini-4-neon-high": "Neon High",
+    "gemini-4-neon-xhigh": "Neon XHigh",
+    "gemini-4-carbon-low": "Carbon Low",
+    "gemini-4-carbon-medium": "Carbon Med",
+    "gemini-4-carbon-high": "Carbon High",
+    "gemini-helium-low": "Helium Low",
+    "gemini-helium-medium": "Helium Med",
+    "gemini-helium-high": "Helium High",
+    "gemini-helium-xhigh": "Helium XHigh",
+    "gemini-4-hydrogen-low": "Hydrogen Low",
+    "gemini-4-hydrogen-medium": "Hydrogen Med",
+    "gemini-4-hydrogen-high": "Hydrogen High",
+    "gemini-4-hydrogen-xhigh": "Hydrogen XHigh",
+    "gemini-pro-orchestrator-neon": "Orch (Neon)",
+    "gemini-pro-orchestrator": "Orch (Carbon)",
+    "claude-opus-5-5-low": "Opus 5.5 Low",
+    "claude-opus-5-5-medium": "Opus 5.5 Med",
+    "claude-opus-5-5-high": "Opus 5.5 High",
+    "claude-sonnet-5-5-low": "Sonnet 5.5 Low",
+    "claude-sonnet-5-5-medium": "Sonnet 5.5 Med",
+    "claude-sonnet-5-5-high": "Sonnet 5.5 High",
+    "flash": "Flash",
+    "flash_lite": "Flash Lite",
+    "pro": "Pro",
+}
+
+
 def format_model_short(model: str) -> str:
     m = (model or "").strip()
     if not m:
-        return "flash(默认)"
+        return "Default"
+    if m in MODEL_SHORT_LABELS:
+        return MODEL_SHORT_LABELS[m]
     if m.startswith("gemini-4-"):
         return m[len("gemini-4-"):]
     if m.startswith("gemini-"):
