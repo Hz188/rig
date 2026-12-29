@@ -7,7 +7,7 @@ Herdr 终端的脱敏配置与自定义 Mod 集合，主打远程开发文件浏
 
 ## 文件清单
 
-- `mods/files-remote/`：支持 Submodule 的远程文件树、内联图片预览（缓存置于 `mods/` 外避免触发热重载）、`@` 快速向当前终端/Agent 插入路径，以及跟随指针位置的 `>_` 弹出菜单（右分屏 / 下分屏 / 新 Tab 打开终端）。
+- `mods/files-remote/`：支持 Submodule 的远程文件树、常用目录 Pin 快速跳转（按 Space 持久化）、内联图片预览（缓存置于 `mods/` 外避免触发热重载）、一键复制路径、`@` 快速向当前终端/Agent 插入路径，以及跟随指针位置的 `>_` 弹出菜单（右分屏 / 下分屏 / 新 Tab 打开终端）。
 - `mods/changes-remote/`：递归支持 Submodule 与嵌套仓库的 Git Diff 面板，带可折叠紧凑目录树、Commit 历史选择器与 All-Dirty 多仓库汇总。
 - `mods/jobs-remote/`：GPU 队列（`aq`）侧边栏，支持按 Job ID / Date / Flat 分组、预约与时间线展示、实时 GPU 指标（`util` / `mem` / `power`）、`--borrow` 提交以及 `@` / `Files` / IDE 日志直达操作。
 - `mods/traffic-remote/`：按需刷新的远程 AGY CLI 每日代理流量面板，结合精确 `mihomo` `/proc/<pid>/io` 日志与历史 transcript Token 估算，展示 7d/14d 日柱状图与单日 Top 会话明细。

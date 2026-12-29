@@ -42,6 +42,25 @@ const LANG = {
 };
 const PER_FOLDER = 500, TOTAL = 5000;
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"]);
+const PIN_SHARED_KEY = "filesRemote.pins";
+
+function normalizePinPath(p) {
+  if (!p) return "";
+  return p === "/" ? "/" : p.replace(/\/+$/, "");
+}
+
+function pinLabel(pin, allPins) {
+  const segs = p => p.split("/").filter(Boolean);
+  const tail = (p, n) => {
+    const s = segs(p);
+    return s.length ? s.slice(-n).join("/") : p;
+  };
+  for (let n = 1; n <= 3; n++) {
+    const label = tail(pin.path, n);
+    if (allPins.filter(p => tail(p.path, n) === label).length <= 1) return label;
+  }
+  return pin.path;
+}
 
 const SEARCH_PATHS_PY = `
 import json, os, sys, time
@@ -405,9 +424,77 @@ export default class FilesRemote extends View {
     this.linkFile = null;
     this.show(null);
     this.pickerOpen = false;
-    this.dirOverride = { cwd, on: on ?? null };
+    this.clearSearch(null);
+    const base = baseLocation();
+    const cleanCwd = normalizePinPath(cwd);
+    const targetOn = on ?? null;
+    if (cleanCwd && cleanCwd === normalizePinPath(base.cwd) && targetOn === (base.on ?? null)) {
+      this.dirOverride = null;
+    } else {
+      this.dirOverride = { cwd: cleanCwd || cwd, on: targetOn };
+    }
     this.refresh(cx, true);
     cx.notify();
+  }
+
+  pinScope(on) {
+    const space = this.effectiveLocation().space;
+    if (space) return space;
+    return on ? `machine:${on}` : "local";
+  }
+
+  loadPins() {
+    const raw = shared(PIN_SHARED_KEY);
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of raw) {
+      if (!item || typeof item.path !== "string") continue;
+      const path = normalizePinPath(item.path);
+      if (!path) continue;
+      const on = typeof item.on === "string" && item.on ? item.on : null;
+      const space = typeof item.space === "string" && item.space ? item.space : null;
+      const key = `${space ?? ""}\0${on ?? ""}\0${path}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ path, on, space });
+    }
+    return out;
+  }
+
+  savePins(pins) {
+    setShared(PIN_SHARED_KEY, pins);
+  }
+
+  pinsForCurrentScope(on) {
+    const targetOn = on ?? null;
+    const scope = this.pinScope(targetOn);
+    return this.loadPins().filter(p => (p.space ? p.space === scope : p.on === targetOn));
+  }
+
+  togglePin(absPath, on, cx) {
+    const clean = normalizePinPath(absPath);
+    if (!clean) return;
+    const targetOn = on ?? null;
+    const scope = this.pinScope(targetOn);
+    const pins = this.loadPins();
+    const idx = pins.findIndex(p => (p.space ? p.space === scope : p.on === targetOn) && p.path === clean);
+    if (idx >= 0) {
+      pins.splice(idx, 1);
+    } else {
+      pins.push({ path: clean, on: targetOn, space: scope });
+    }
+    this.savePins(pins);
+    if (cx) cx.notify();
+  }
+
+  unpinDir(absPath, on, cx) {
+    const clean = normalizePinPath(absPath);
+    const targetOn = on ?? null;
+    const scope = this.pinScope(targetOn);
+    const pins = this.loadPins().filter(p => !((p.space ? p.space === scope : p.on === targetOn) && p.path === clean));
+    this.savePins(pins);
+    if (cx) cx.notify();
   }
 
   applyTypedPath(cx) {
@@ -816,7 +903,7 @@ export default class FilesRemote extends View {
     });
   }
 
-  rows(prefix, depth, out, t) {
+  rows(prefix, depth, out, t, pinnedSet) {
     if (out.length >= TOTAL || depth > 40) return out;
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
@@ -826,6 +913,7 @@ export default class FilesRemote extends View {
       const open = this.folders.has(path);
       const isHovered = this.hoveredRow === path;
       const isCopied = this.copiedPath === cleanAbs;
+      const isDirPinned = entry.dir && pinnedSet.has(cleanAbs);
       const mark = this.marks[abs];
       const repoMeta = entry.dir ? this.repoByPath.get(abs.replace(/\/+$/, "")) : null;
       const markColor = mark === "A" ? t.ansi2
@@ -847,6 +935,18 @@ export default class FilesRemote extends View {
         .child(div().flex_1().min_w(0).truncate().child(entry.name))
         .when(Boolean(repoMeta?.branch && !repoMeta.detached), el => el.child(
           div().px(4).py(0).rounded(3).bg(t.raised).text_size(9.5).text_color(t.dim).flex_none().truncate().max_w(80).child(repoMeta.branch)
+        ))
+        .when(entry.dir && (isHovered || isDirPinned), el => el.child(
+          h_flex().id(`file-pin-${path}`).h(18).px(4).items_center().justify_center().rounded(4).flex_none().cursor_pointer()
+            .when(isHovered, s => s.bg(isDirPinned ? t.selected : t.raised))
+            .text_color(isDirPinned ? t.accent : t.muted)
+            .hover(s => s.bg(t.selected).text_color(isDirPinned ? t.accent : t.foreground))
+            .tooltip(isDirPinned ? "取消置顶目录" : "置顶目录（快速跳转）")
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.togglePin(abs, this.on, cx);
+            })
+            .child(svg("mods/files-remote/pin.svg").size(11.5))
         ))
         .when(isHovered && entry.dir, el => el.child(
           div().id(`file-term-${path}`).px(4).py(0).rounded(4).bg(t.raised).text_size(10.5).font_medium().text_color(t.muted).flex_none().cursor_pointer()
@@ -880,7 +980,7 @@ export default class FilesRemote extends View {
             .child("@")
         ))
         .when(Boolean(mark), el => el.child(div().text_size(11).font_medium().text_color(markColor).flex_none().child(mark))));
-      if (entry.dir && open) this.rows(path, depth + 1, out, t);
+      if (entry.dir && open) this.rows(path, depth + 1, out, t, pinnedSet);
     }
     return out;
   }
@@ -918,10 +1018,12 @@ export default class FilesRemote extends View {
       : (this.file ? basename(this.file) : basename(this.root));
     const showBack = previewing;
 
-    const cleanRoot = (this.root || "").replace(/\/+$/, "");
+    const cleanRoot = normalizePinPath(this.root);
     const activeRepoMeta = this.repoByPath.get(cleanRoot) || null;
     const activeRepos = this.discovered.filter(r => r.dirtyFiles > 0 || r.dirtySubs > 0 || r.childDirty > 0 || !r.detached || r.depth === 0);
     const pickerList = filterAndSortRepos(this.discovered, { query: this.pathText, showAll: this.pickerShowAll });
+    const machinePins = this.pinsForCurrentScope(this.on);
+    const pinnedSet = new Set(machinePins.map(p => p.path));
 
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .on_size_change(({ width }) => { if (width > 120) this.panelWidth = width / settings().zoom; })
@@ -1024,7 +1126,7 @@ export default class FilesRemote extends View {
             ))
             .child(div().text_size(10).text_color(t.dim).flex_none().child(this.pickerOpen ? "▴" : "▾")))
           .when(Boolean(this.root), e => {
-            const isRootCopied = this.copiedPath === (cleanRoot || "/");
+            const isRootCopied = this.copiedPath === cleanRoot;
             return e.child(
               h_flex().id("files-copy-root").h(22).px(5).items_center().justify_center().rounded(5).bg(t.raised).cursor_pointer().flex_none()
                 .text_color(isRootCopied ? t.ansi2 : t.muted)
@@ -1032,6 +1134,18 @@ export default class FilesRemote extends View {
                 .tooltip(isRootCopied ? "已复制当前目录路径" : "复制当前目录路径")
                 .on_click((_e, cx) => this.copyPath(this.root, cx))
                 .child(svg(`mods/files-remote/${isRootCopied ? "check" : "copy"}.svg`).size(12))
+            );
+          })
+          .when(Boolean(this.root), e => {
+            const isRootPinned = pinnedSet.has(cleanRoot);
+            return e.child(
+              h_flex().id("files-pin-root").h(22).px(5).items_center().justify_center().rounded(5).cursor_pointer().flex_none()
+                .bg(isRootPinned ? t.selected : t.raised)
+                .text_color(isRootPinned ? t.accent : t.muted)
+                .hover(s => s.bg(t.hover).text_color(isRootPinned ? t.accent : t.foreground))
+                .tooltip(isRootPinned ? "取消置顶当前目录" : "置顶当前目录（快速跳转）")
+                .on_click((_e, cx) => this.togglePin(this.root, this.on, cx))
+                .child(svg("mods/files-remote/pin.svg").size(12))
             );
           })
           .when(Boolean(this.dirOverride), e => e.child(
@@ -1071,6 +1185,35 @@ export default class FilesRemote extends View {
               cx.notify();
             })
             .child("仅目录"))
+      ))
+      // Row 4 (when browsing tree & pins exist): Pinned directory quick-jump chips
+      .when(!previewing && machinePins.length > 0, el => el.child(
+        h_flex().id("files-pins-bar").flex_none().px(8).py(5).gap(5).flex_wrap().items_center().bg(t.surface).border_b(1).border_color(t.border)
+          .child(svg("mods/files-remote/pin.svg").size(11.5).flex_none().text_color(t.dim))
+          .children(machinePins.map((pin, idx) => {
+            const active = cleanRoot === pin.path;
+            const label = pinLabel(pin, machinePins);
+            return h_flex().id(`fpin-${idx}`).h(21).pl(6).pr(3).gap(3).items_center().rounded(5).cursor_pointer().flex_none()
+              .bg(active ? t.selected : t.raised)
+              .border_1().border_color(active ? t.accent : t.border)
+              .hover(s => s.bg(t.hover))
+              .tooltip(`${pin.path}\n点击快速跳转`)
+              .on_click((_e, cx) => this.selectRoot(pin.path, pin.on, cx))
+              .child(div().text_size(11).max_w(150).truncate()
+                .when(active, s => s.font_medium())
+                .text_color(active ? t.accent : t.foreground)
+                .child(label))
+              .child(
+                div().id(`fpin-rm-${idx}`).px(3).py(0).rounded(3).cursor_pointer().text_size(11).text_color(t.dim).flex_none()
+                  .hover(s => s.bg(t.selected).text_color(t.foreground))
+                  .tooltip("取消置顶")
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    this.unpinDir(pin.path, pin.on, cx);
+                  })
+                  .child("×")
+              );
+          }))
       ))
       // Repo / Submodule Picker Drawer
       .when(!previewing && this.pickerOpen, el => el.child(
@@ -1188,6 +1331,7 @@ export default class FilesRemote extends View {
             const rowKey = `srch:${item.rel}`;
             const isHovered = this.hoveredRow === rowKey;
             const isCopied = this.copiedPath === cleanAbs;
+            const isDirPinned = item.dir && pinnedSet.has(cleanAbs);
             return h_flex().id(`fsrch-${idx}`).min_h(28).px(6).py(3).gap(6).items_center().rounded(6).cursor_pointer().flex_none()
               .hover(s => s.bg(t.hover))
               .on_hover((on, cx) => {
@@ -1202,6 +1346,18 @@ export default class FilesRemote extends View {
               .child(v_flex().flex_1().min_w(0).gap(0)
                 .child(div().truncate().text_size(12).font_medium().text_color(t.foreground).child(item.name))
                 .when(Boolean(parentRel), p => p.child(div().truncate().text_size(10).text_color(t.dim).child(parentRel))))
+              .when(item.dir && (isHovered || isDirPinned), e => e.child(
+                h_flex().id(`fsrch-pin-${idx}`).h(18).px(4).items_center().justify_center().rounded(4).flex_none().cursor_pointer()
+                  .when(isHovered, s => s.bg(isDirPinned ? t.selected : t.raised))
+                  .text_color(isDirPinned ? t.accent : t.muted)
+                  .hover(s => s.bg(t.selected).text_color(isDirPinned ? t.accent : t.foreground))
+                  .tooltip(isDirPinned ? "取消置顶目录" : "置顶目录（快速跳转）")
+                  .on_click((_e, cx) => {
+                    cx.stop_propagation();
+                    this.togglePin(abs, this.on, cx);
+                  })
+                  .child(svg("mods/files-remote/pin.svg").size(11.5))
+              ))
               .when(isHovered && item.dir, e => e.child(
                 div().id(`fsrch-term-${idx}`).px(4).py(0).rounded(4).bg(t.raised).text_size(10.5).font_medium().text_color(t.muted).flex_none().cursor_pointer()
                   .hover(s => s.bg(t.selected).text_color(t.foreground))
@@ -1238,7 +1394,7 @@ export default class FilesRemote extends View {
             div().px(8).py(4).text_size(10.5).text_color(t.dim).child("结果较多已截断，输入更精确的子路径（如 ppsim/plan）缩小范围")
           ))
       ))
-      .when(!previewing && !this.searchText.trim(), el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
+      .when(!previewing && !this.searchText.trim(), el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t, pinnedSet))
         .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
       .when(previewing, el => {
