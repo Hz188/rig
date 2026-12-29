@@ -551,31 +551,73 @@
     .inspector-body {
       flex: 1;
       overflow-y: auto;
-      padding: 20px 24px 28px;
+      padding: 18px 24px 28px;
     }
     .inspector-inner {
-      max-width: 720px;
+      width: 100%;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 16px;
+    }
+
+    /* Full-width Linear Setting Panel */
+    .settings-panel {
+      width: 100%;
+      border: 1px solid var(--border-soft);
+      border-radius: var(--radius-md);
+      background: var(--bg-1);
+      overflow: hidden;
+    }
+    .setting-row {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 24px;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .setting-row:last-child {
+      border-bottom: none;
+    }
+    .setting-info {
+      flex: 1;
+      min-width: 180px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .setting-control {
+      flex: 0 1 420px;
+      min-width: 240px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
+    }
+    .setting-control-wide {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
     }
 
     /* Form Sections */
     .form-section {
+      width: 100%;
       display: flex;
       flex-direction: column;
       gap: 10px;
     }
     .section-title {
-      font-size: 12px;
+      font-size: 12.5px;
       font-weight: 600;
-      color: var(--fg-2);
-      letter-spacing: 0.01em;
+      color: var(--fg-1);
+      letter-spacing: 0.005em;
     }
     .section-desc {
       font-size: 12px;
       color: var(--fg-3);
-      margin-top: -6px;
+      line-height: 1.45;
     }
 
     .segmented {
@@ -614,9 +656,9 @@
     .custom-days-row {
       display: flex;
       align-items: center;
-      gap: 8px;
+      justify-content: flex-end;
+      gap: 6px;
       flex-wrap: wrap;
-      margin-top: 2px;
     }
     .text-input, .num-input, .select-input {
       background: var(--bg-1);
@@ -1046,6 +1088,22 @@
         width: min(460px, 90vw);
         z-index: 60;
         box-shadow: -10px 0 28px rgba(0, 0, 0, 0.16);
+      }
+    }
+
+    @media (max-width: 880px) {
+      .setting-row {
+        flex-direction: column;
+        gap: 10px;
+      }
+      .setting-control {
+        width: 100%;
+        flex: none;
+        min-width: 0;
+        align-items: flex-start;
+      }
+      .custom-days-row {
+        justify-content: flex-start;
       }
     }
 

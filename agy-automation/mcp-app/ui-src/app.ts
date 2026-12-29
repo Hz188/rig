@@ -923,13 +923,23 @@ function renderPolicyTab(container: HTMLElement, item: AutomationItem, state: Ap
     }
   };
 
-  // Section 1: Cadence
-  const secCadence = document.createElement('div');
-  secCadence.className = 'form-section';
-  secCadence.innerHTML = `
+  // Unified full-width Linear settings panel
+  const panel = document.createElement('div');
+  panel.className = 'settings-panel';
+
+  // Row 1: Cadence
+  const rowCadence = document.createElement('div');
+  rowCadence.className = 'setting-row';
+
+  const infoCadence = document.createElement('div');
+  infoCadence.className = 'setting-info';
+  infoCadence.innerHTML = `
     <div class="section-title">归档周期</div>
     <div class="section-desc">达到周期末尾的运行完成后，会在会话自然空闲时自动归档，下次定时触发自动开启新会话。</div>
   `;
+
+  const ctrlCadence = document.createElement('div');
+  ctrlCadence.className = 'setting-control';
 
   const seg = document.createElement('div');
   seg.className = 'segmented';
@@ -970,7 +980,7 @@ function renderPolicyTab(container: HTMLElement, item: AutomationItem, state: Ap
     segBtns[m.key] = b;
     seg.appendChild(b);
   }
-  secCadence.appendChild(seg);
+  ctrlCadence.appendChild(seg);
 
   const dayInput = document.createElement('input');
   dayInput.type = 'number';
@@ -1010,16 +1020,28 @@ function renderPolicyTab(container: HTMLElement, item: AutomationItem, state: Ap
     dayChips.push({ days: preset, el: chip });
     customRow.appendChild(chip);
   }
-  secCadence.appendChild(customRow);
-  container.appendChild(secCadence);
+  ctrlCadence.appendChild(customRow);
 
-  // Section 2: Title Prefix + Live Preview
-  const secTitle = document.createElement('div');
-  secTitle.className = 'form-section';
-  secTitle.innerHTML = `
+  rowCadence.appendChild(infoCadence);
+  rowCadence.appendChild(ctrlCadence);
+  panel.appendChild(rowCadence);
+
+  // Row 2: Title Prefix + Live Preview
+  const rowTitle = document.createElement('div');
+  rowTitle.className = 'setting-row';
+
+  const infoTitle = document.createElement('div');
+  infoTitle.className = 'setting-info';
+  infoTitle.innerHTML = `
     <div class="section-title">周期标题前缀</div>
     <div class="section-desc">留空则不自动修改会话标题；填写后按归档周期自动拼接日期窗口。</div>
   `;
+
+  const ctrlTitle = document.createElement('div');
+  ctrlTitle.className = 'setting-control';
+
+  const titleInner = document.createElement('div');
+  titleInner.className = 'setting-control-wide';
 
   const prefixInput = document.createElement('input');
   prefixInput.type = 'text';
@@ -1030,7 +1052,7 @@ function renderPolicyTab(container: HTMLElement, item: AutomationItem, state: Ap
     draft.titlePrefix = prefixInput.value;
     syncDirtyIndicators();
   };
-  secTitle.appendChild(prefixInput);
+  titleInner.appendChild(prefixInput);
 
   const previewBox = document.createElement('div');
   previewBox.className = 'preview-box';
@@ -1045,8 +1067,14 @@ function renderPolicyTab(container: HTMLElement, item: AutomationItem, state: Ap
   prevRight.textContent = state.today;
   previewBox.appendChild(prevRight);
 
-  secTitle.appendChild(previewBox);
-  container.appendChild(secTitle);
+  titleInner.appendChild(previewBox);
+  ctrlTitle.appendChild(titleInner);
+
+  rowTitle.appendChild(infoTitle);
+  rowTitle.appendChild(ctrlTitle);
+  panel.appendChild(rowTitle);
+
+  container.appendChild(panel);
 
   // Section 3: Collapsible Advanced Settings
   const hasCustomAdvanced = draft.runIntervalDays !== 1 || Boolean(draft.timezone.trim());
