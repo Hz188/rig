@@ -96,7 +96,7 @@ let activeTab: InspectorTab = 'policy';
 let busy = false;
 let toastTimer: number | null = null;
 let advancedExpanded = new Set<string>();
-let jsonExpanded = new Set<string>();
+let sidecarPaneOpen = false;
 const drafts = new Map<string, TaskDraft>();
 
 // Global settings modal draft
@@ -106,6 +106,7 @@ const topSummaryEl = document.getElementById('topSummary')!;
 const masterCountEl = document.getElementById('masterCount')!;
 const masterListEl = document.getElementById('masterList')!;
 const detailPaneEl = document.getElementById('detailPane')!;
+const sidecarPaneEl = document.getElementById('sidecarPane')!;
 const refreshBtn = document.getElementById('refreshBtn') as HTMLButtonElement;
 const settingsBtn = document.getElementById('settingsBtn') as HTMLButtonElement;
 const settingsModalEl = document.getElementById('settingsModal')!;
@@ -492,6 +493,113 @@ async function saveGlobalSettings() {
   }
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function highlightJson(raw: string): string {
+  const escaped = escapeHtml(raw);
+  return escaped.replace(
+    /("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)/g,
+    (match) => {
+      if (match.startsWith('"')) {
+        if (match.endsWith(':')) {
+          return `<span class="json-key">${match}</span>`;
+        }
+        return `<span class="json-str">${match}</span>`;
+      }
+      if (/^(true|false|null)$/.test(match)) {
+        return `<span class="json-lit">${match}</span>`;
+      }
+      return `<span class="json-num">${match}</span>`;
+    },
+  );
+}
+
+function toggleSidecarPane(force?: boolean) {
+  sidecarPaneOpen = force !== undefined ? force : !sidecarPaneOpen;
+  if (currentState) {
+    renderDetailPane(currentState);
+    renderSidecarPane(currentState);
+  }
+}
+
+function renderSidecarPane(state: AppState) {
+  const item = state.automations.find((a) => a.id === selectedTaskId);
+  if (!sidecarPaneOpen || !item) {
+    sidecarPaneEl.classList.remove('open');
+    sidecarPaneEl.innerHTML = '';
+    return;
+  }
+
+  sidecarPaneEl.classList.add('open');
+  sidecarPaneEl.innerHTML = '';
+
+  const head = document.createElement('div');
+  head.className = 'sidecar-pane-head';
+
+  const title = document.createElement('div');
+  title.className = 'sidecar-pane-title';
+  title.innerHTML = `<span class="mono" style="color:var(--accent)">{}</span><span>sidecar.json</span><span class="insp-id-chip"></span>`;
+  (title.querySelector('.insp-id-chip') as HTMLElement).textContent = item.id;
+
+  const actions = document.createElement('div');
+  actions.className = 'sidecar-pane-actions';
+
+  if (item.sidecar_json) {
+    const copyJsonBtn = document.createElement('button');
+    copyJsonBtn.type = 'button';
+    copyJsonBtn.className = 'btn btn-ghost';
+    copyJsonBtn.textContent = '复制 JSON';
+    copyJsonBtn.onclick = () => void copyText(item.sidecar_json!, 'sidecar.json 内容');
+    actions.appendChild(copyJsonBtn);
+  }
+
+  if (item.sidecar_path) {
+    const copyPathBtn = document.createElement('button');
+    copyPathBtn.type = 'button';
+    copyPathBtn.className = 'btn btn-ghost';
+    copyPathBtn.textContent = '复制路径';
+    copyPathBtn.onclick = () => void copyText(item.sidecar_path, '配置路径');
+    actions.appendChild(copyPathBtn);
+  }
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'btn btn-ghost';
+  closeBtn.title = '关闭侧边查看器 (Esc)';
+  closeBtn.textContent = '✕';
+  closeBtn.onclick = () => toggleSidecarPane(false);
+  actions.appendChild(closeBtn);
+
+  head.appendChild(title);
+  head.appendChild(actions);
+  sidecarPaneEl.appendChild(head);
+
+  if (item.sidecar_path) {
+    const pathBar = document.createElement('div');
+    pathBar.className = 'sidecar-pane-path';
+    pathBar.title = item.sidecar_path;
+    pathBar.textContent = item.sidecar_path;
+    sidecarPaneEl.appendChild(pathBar);
+  }
+
+  const body = document.createElement('div');
+  body.className = 'sidecar-pane-body';
+  if (item.sidecar_json) {
+    const pre = document.createElement('pre');
+    pre.className = 'json-pre';
+    pre.innerHTML = highlightJson(item.sidecar_json);
+    body.appendChild(pre);
+  } else {
+    body.innerHTML = '<div class="empty-state">未找到对应的 sidecar.json 文件。</div>';
+  }
+  sidecarPaneEl.appendChild(body);
+}
+
 /* ---------------- Master List Render ---------------- */
 
 function renderMasterList(state: AppState) {
@@ -512,6 +620,7 @@ function renderMasterList(state: AppState) {
         selectedTaskId = item.id;
         renderMasterList(state);
         renderDetailPane(state);
+        renderSidecarPane(state);
       }
     };
 
@@ -648,6 +757,17 @@ function renderDetailPane(state: AppState) {
 
   titleBlock.appendChild(metaRow);
   titleRow.appendChild(titleBlock);
+
+  if (item.sidecar_json) {
+    const sideBtn = document.createElement('button');
+    sideBtn.type = 'button';
+    sideBtn.className = `btn ${sidecarPaneOpen ? 'btn-active' : ''}`;
+    sideBtn.textContent = sidecarPaneOpen ? '{} 收起 sidecar.json' : '{} sidecar.json';
+    sideBtn.title = '在右侧边栏打开/收起 sidecar.json';
+    sideBtn.onclick = () => toggleSidecarPane();
+    titleRow.appendChild(sideBtn);
+  }
+
   header.appendChild(titleRow);
 
   // Live Cycle Overview strip
@@ -1232,6 +1352,15 @@ function renderConfigTab(container: HTMLElement, item: AutomationItem, state: Ap
   btnForce.onclick = () => void copyText(forceCmd, '强制归档命令');
   toolbar.appendChild(btnForce);
 
+  if (item.sidecar_json) {
+    const btnOpenSide = document.createElement('button');
+    btnOpenSide.type = 'button';
+    btnOpenSide.className = `btn ${sidecarPaneOpen ? 'btn-active' : ''}`;
+    btnOpenSide.textContent = sidecarPaneOpen ? '收起 sidecar.json 侧边栏' : '侧边打开 sidecar.json';
+    btnOpenSide.onclick = () => toggleSidecarPane();
+    toolbar.appendChild(btnOpenSide);
+  }
+
   if (item.sidecar_path) {
     const btnPath = document.createElement('button');
     btnPath.type = 'button';
@@ -1278,45 +1407,6 @@ function renderConfigTab(container: HTMLElement, item: AutomationItem, state: Ap
     pSec.appendChild(box);
     container.appendChild(pSec);
   }
-
-  // 5. Collapsible full sidecar.json
-  if (item.sidecar_json) {
-    const isOpen = jsonExpanded.has(item.id);
-    const fold = document.createElement('div');
-    fold.className = 'foldout';
-
-    const toggle = document.createElement('button');
-    toggle.type = 'button';
-    toggle.className = 'foldout-toggle';
-    toggle.innerHTML = `<span>完整 sidecar.json</span><span>${isOpen ? '▲' : '▼'}</span>`;
-
-    const preWrap = document.createElement('div');
-    preWrap.style.display = isOpen ? 'block' : 'none';
-    preWrap.style.padding = '10px 12px';
-    preWrap.style.borderTop = '1px solid var(--border-soft)';
-
-    const pre = document.createElement('div');
-    pre.className = 'code-box';
-    pre.style.maxHeight = '340px';
-    pre.textContent = item.sidecar_json;
-    preWrap.appendChild(pre);
-
-    toggle.onclick = () => {
-      if (jsonExpanded.has(item.id)) {
-        jsonExpanded.delete(item.id);
-        preWrap.style.display = 'none';
-        toggle.innerHTML = '<span>完整 sidecar.json</span><span>▼</span>';
-      } else {
-        jsonExpanded.add(item.id);
-        preWrap.style.display = 'block';
-        toggle.innerHTML = '<span>完整 sidecar.json</span><span>▲</span>';
-      }
-    };
-
-    fold.appendChild(toggle);
-    fold.appendChild(preWrap);
-    container.appendChild(fold);
-  }
 }
 
 /* ---------------- Root Render ---------------- */
@@ -1339,6 +1429,7 @@ function render(state: AppState) {
 
   renderMasterList(state);
   renderDetailPane(state);
+  renderSidecarPane(state);
 }
 
 /* ---------------- Global Listeners & Boot ---------------- */
@@ -1359,9 +1450,15 @@ copyStatePathBtn.onclick = () => {
 };
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && settingsModalEl.classList.contains('open')) {
-    closeSettingsModal();
-    return;
+  if (e.key === 'Escape') {
+    if (settingsModalEl.classList.contains('open')) {
+      closeSettingsModal();
+      return;
+    }
+    if (sidecarPaneOpen) {
+      toggleSidecarPane(false);
+      return;
+    }
   }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     if (currentState && selectedTaskId && activeTab === 'policy') {
@@ -1389,6 +1486,7 @@ window.addEventListener('keydown', (e) => {
     selectedTaskId = list[nextIdx].id;
     renderMasterList(currentState);
     renderDetailPane(currentState);
+    renderSidecarPane(currentState);
   }
 });
 

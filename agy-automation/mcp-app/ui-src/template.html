@@ -29,7 +29,8 @@
       --font-sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif);
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --topbar-h: 50px;
-      --master-w: 320px;
+      --master-w: 310px;
+      --sidecar-w: 440px;
     }
 
     * { box-sizing: border-box; }
@@ -960,6 +961,94 @@
       color: #ffffff;
     }
 
+    /* Right sidecar.json Side Pane */
+    .sidecar-pane {
+      width: var(--sidecar-w);
+      flex: 0 0 var(--sidecar-w);
+      border-left: 1px solid var(--border);
+      background: var(--bg-2);
+      display: none;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .sidecar-pane.open {
+      display: flex;
+    }
+    .sidecar-pane-head {
+      padding: 10px 12px 10px 14px;
+      border-bottom: 1px solid var(--border-soft);
+      background: var(--bg-1);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .sidecar-pane-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .sidecar-pane-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .sidecar-pane-path {
+      padding: 6px 14px;
+      border-bottom: 1px solid var(--border-soft);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--fg-3);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex-shrink: 0;
+    }
+    .sidecar-pane-body {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 12px 14px 20px;
+    }
+    .json-pre {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: var(--fg-1);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .json-key { color: var(--accent); }
+    .json-str { color: var(--success); }
+    .json-num { color: var(--warn); }
+    .json-lit { color: var(--danger); }
+
+    .btn.btn-active {
+      background: var(--accent-soft);
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+      color: var(--accent);
+    }
+
+    /* Responsive overlay for medium viewports */
+    @media (max-width: 1140px) {
+      .workspace { position: relative; }
+      .sidecar-pane.open {
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: min(460px, 90vw);
+        z-index: 60;
+        box-shadow: -10px 0 28px rgba(0, 0, 0, 0.16);
+      }
+    }
+
     /* Responsive fallback for narrow viewports */
     @media (max-width: 720px) {
       html, body { overflow: auto; }
@@ -1008,6 +1097,8 @@
       <section class="detail-pane" id="detailPane">
         <div class="empty-pane">正在加载自动化配置…</div>
       </section>
+
+      <aside class="sidecar-pane" id="sidecarPane" aria-label="sidecar.json 侧边查看器"></aside>
     </main>
   </div>
 
