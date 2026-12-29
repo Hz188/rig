@@ -13,6 +13,7 @@
 | [herdr/](herdr/) | 工具配置 | Herdr 远程开发终端 Mods、布局、快捷键与主题（含 macOS 环境恢复指引） |
 | [hammerspoon/](hammerspoon/) | 工具配置 | macOS 输入法自动切换（按 App 与终端 Agent 状态）及远程路径 IDE 直达脚本 |
 | [heptabase-bridge/](heptabase-bridge/) | 工具配置 | macOS 本地 Heptabase HTTP 桥接守护进程与 SSH `RemoteForward` 远程客户端 |
+| [heptabase-lens/](heptabase-lens/) | 自研工具 | Heptabase 只读个人知识驾驶舱与分层检索 Antigravity MCP App 插件（脉搏雷达 / 资产巡检 / 以新带旧 / Saved Views） |
 | [starship/](starship/) | 工具配置 | Starship 终端提示符配置 |
 | [vim/](vim/) | 工具配置 | 零插件原生 Vim 配置（`vimrc`，本机与 SSH 远程通用） |
 

@@ -1,0 +1,12 @@
+{
+  "name": "heptabase-lens",
+  "displayName": "卡片库透视",
+  "description": "只读可视化 Heptabase 个人知识驾驶舱与分层检索 MCP App：提供每日脉搏与 Inbox 雷达、Tag-First 资产巡检、以新带旧分桶检索与自定义 Saved Views。",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开卡片库透视面板",
+    "查看今天 Heptabase 的每日脉搏、Inbox 积压和待办",
+    "用卡片库透视按标签分桶检索我关于某个主题的历史沉淀"
+  ]
+}

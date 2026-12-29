@@ -1,0 +1,68 @@
+{
+  "inbox_gc_days": 30,
+  "recent_days": 14,
+  "whiteboard_cluster_threshold": 5,
+  "todo_tag_keywords": ["Todo", "待办"],
+  "exclude_archive_groups": ["Archive", "归档"],
+  "public_tag_keywords": ["Public", "Blog", "数字花园"],
+  "recall_buckets": [
+    {
+      "id": "ask",
+      "label": "❓ 问题与踩坑",
+      "tag_keywords": ["Ask", "问题", "踩坑"]
+    },
+    {
+      "id": "ref",
+      "label": "📌 速查与方法",
+      "tag_keywords": ["Ref", "速查", "方法"]
+    },
+    {
+      "id": "exp",
+      "label": "🧪 实验与复盘",
+      "tag_keywords": ["Exp", "实验", "复盘"]
+    },
+    {
+      "id": "paper",
+      "label": "📄 论文与书籍",
+      "tag_keywords": ["Paper", "论文", "Book", "书籍"]
+    }
+  ],
+  "saved_views": [
+    {
+      "id": "stale-inbox",
+      "name": "超期 Inbox 待清理",
+      "description": "在 Inbox 停留超过 30 天未处理的条目",
+      "source": "inbox",
+      "min_age_days": 30,
+      "limit": 50
+    },
+    {
+      "id": "recent-notes",
+      "name": "近 14 天活跃笔记",
+      "description": "最近两周新建或编辑过的普通笔记卡片",
+      "source": "cards",
+      "card_types": ["note"],
+      "max_edited_days": 14,
+      "limit": 40
+    },
+    {
+      "id": "untagged-notes",
+      "name": "未打标孤立笔记",
+      "description": "尚未归入任何 Tag 的普通笔记（不含 Journal）",
+      "source": "cards",
+      "card_types": ["note"],
+      "untagged_only": true,
+      "limit": 50
+    },
+    {
+      "id": "dormant-refs",
+      "name": "久未翻看高价值旧卡",
+      "description": "超过 60 天未编辑的 Ref / Paper / Book 卡片，适合间隔重温",
+      "source": "cards",
+      "card_types": ["note", "pdf"],
+      "tag_keywords": ["Ref", "Paper", "Book", "论文", "速查"],
+      "min_unedited_days": 60,
+      "limit": 30
+    }
+  ]
+}
