@@ -8,12 +8,10 @@
 - **双入口自适应 UI**：同时注册 `aux_pane`（会话右侧栏）与 `global`（主界面左侧导航全屏页）：
   - 在**会话右侧栏**支持多选卡片后一键「附为对话上下文（`updateModelContext`）」或「发给 Agent 处理（`sendMessage`）」；
   - 在**全屏页**自动切换为宽屏巡检与一键复制卡片清单 / `@mention`。
-- **五大定制视角（每日雷达优先）**：
-  1. **📡 每日雷达（默认首页）**：自动解析近期 Journal 中的雷达小节（支持通过 `radar_section_headings` 自定义标题），按日期倒序聚合所有论文/工程博客条目；每条支持并排两段式学习入口——**「🎧 NotebookLM 粗学」**（按 `notebooklm_formats` 自动让浏览器建本、通过公开链接导入并并行生成多模态 Studio 产物）与 **「🚀 深度带学」**（结合 `firecrawl-local`/arXiv 速览与勾选的卡片库关联旧卡发起精学）；学习状态（未读 / 带学中 / 已沉淀 / 跳过）仅存本机 `~/.config/heptabase-lens/radar_state.json`，绝不改写 Journal；
-  2. **卡片 Markdown 精排阅读**：任意卡片抽屉支持 Markdown 富文本精排（标题、表格、代码块、引用块、任务列表与可点击跳转的 `<hepta-mention>`），也可通过 `open_lens(card_id=...)` 在对话中直接唤起右侧栏精排阅读；
-  3. **脉搏与待办**：Inbox 积压与超期 GC 预警（默认 30 天）、待办卡片聚合、近 N 天活跃柱状图、近期笔记与 Journal 速览；
-  4. **资产巡检**：Tag-First 分组分布条形图（自动区分归档区与公开区）、专题聚集与白板升格信号（≥5 张）、未打标笔记、按需反链孤岛抽检（0 大模型 Token）；
-  5. **以新带旧检索 & 定制视图（Saved Views）**：支持混合（Keyword + Semantic）/ 关键词 / 语义检索并按 `recall_buckets` 分桶展示，以及在面板内直接编辑 `~/.config/heptabase-lens/config.json` 规则与 Saved Views。
+- **极简单视图聚焦（零多余 Tab 干扰）**：
+  1. **📡 每日雷达主视图**：自动解析近期 Journal 中的雷达小节（支持通过 `radar_section_headings` 自定义标题），按日期倒序聚合所有论文/工程博客条目；每条支持并排两段式学习入口——**「🎧 NotebookLM 粗学」**（按 `notebooklm_formats` 自动让浏览器建本、通过公开链接导入并并行生成多模态 Studio 产物）与 **「🚀 深度带学」**（结合 `firecrawl-local`/arXiv 速览与勾选的卡片库关联旧卡发起精学）；学习状态（未读 / 带学中 / 已沉淀 / 跳过）仅存本机 `~/.config/heptabase-lens/radar_state.json`，绝不改写 Journal；
+  2. **卡片 Markdown 精排阅读抽屉**：点击关联旧卡或通过 `open_lens(card_id=...)` 可在抽屉中以 Markdown 富文本精排阅读任意卡片（标题、表格、代码块、引用块、任务列表与可点击跳转的 `<hepta-mention>`），保留「精排 / 原文」一键切换；
+  3. **后端只读查询工具**：对话侧仍按需保留 `lens_radar` / `lens_recall` / `lens_pulse` / `lens_audit` / `lens_saved_view` 等只读 MCP 工具，不占用 UI 视觉空间。
 - **轻量元数据快照**：元数据缓存于 `~/.cache/heptabase-lens/snapshot.json`，面板秒开并支持手动刷新；Heptabase 桌面端关闭时优雅降级显示上次快照。
 
 ## 对外暴露的 MCP 工具

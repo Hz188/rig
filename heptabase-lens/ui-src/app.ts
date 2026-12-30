@@ -4,7 +4,6 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
-type TabId = "radar" | "pulse" | "audit" | "recall" | "views";
 type RadarStatus = "unread" | "learning" | "done" | "skipped";
 
 interface SelectedCard {
@@ -16,16 +15,15 @@ interface SelectedCard {
 
 interface State {
   dashboard: any | null;
-  activeTab: TabId;
   loading: boolean;
   refreshing: boolean;
   error: string | null;
   toast: string | null;
-  // Capabilities
+  // Host capabilities
   canAttachContext: boolean;
   canSendMessage: boolean;
   canOpenLinks: boolean;
-  // Radar state
+  // Radar filters & drawer
   radarStatusFilter: "all" | RadarStatus;
   radarTierFilter: "all" | "deep" | "skim";
   radarSearch: string;
@@ -35,29 +33,12 @@ interface State {
   radarDeepRelatedLoading: boolean;
   radarDeepRelated: Record<string, any[]>;
   radarSelectedRelated: Record<string, Record<string, SelectedCard>>;
-  // Recall state
-  recallQuery: string;
-  recallMode: "hybrid" | "keyword" | "semantic";
-  recallLoading: boolean;
-  recallResult: any | null;
-  // Audit state
-  expandedClusters: Record<string, boolean>;
-  orphanTagFilter: string;
-  orphanScanning: boolean;
-  lastOrphanScan: any | null;
-  // Saved views state
-  activeViewId: string;
-  viewLoading: boolean;
-  viewResult: any | null;
-  // Selection tray
-  selected: Record<string, SelectedCard>;
-  // Card detail drawer
+  radarNlmFormats: Record<string, Record<string, boolean>>;
+  // Card Markdown reader drawer (from related old cards or open_lens card_id)
   drawerOpen: boolean;
   drawerLoading: boolean;
   drawerCard: any | null;
   drawerRawMode: boolean;
-  // NotebookLM per-drawer selected formats
-  radarNlmFormats: Record<string, Record<string, boolean>>;
   // Config modal
   configOpen: boolean;
   configDraft: string;
@@ -65,9 +46,21 @@ interface State {
   configError: string | null;
 }
 
+const ALL_NLM_FORMATS = [
+  "音频概览",
+  "视频概览",
+  "演示文稿",
+  "思维导图",
+  "报告",
+  "信息图",
+  "闪卡",
+  "测验",
+  "网站",
+  "漫画",
+];
+
 const state: State = {
   dashboard: null,
-  activeTab: "radar",
   loading: true,
   refreshing: false,
   error: null,
@@ -84,23 +77,11 @@ const state: State = {
   radarDeepRelatedLoading: false,
   radarDeepRelated: {},
   radarSelectedRelated: {},
-  recallQuery: "",
-  recallMode: "hybrid",
-  recallLoading: false,
-  recallResult: null,
-  expandedClusters: {},
-  orphanTagFilter: "",
-  orphanScanning: false,
-  lastOrphanScan: null,
-  activeViewId: "",
-  viewLoading: false,
-  viewResult: null,
-  selected: {},
+  radarNlmFormats: {},
   drawerOpen: false,
   drawerLoading: false,
   drawerCard: null,
   drawerRawMode: false,
-  radarNlmFormats: {},
   configOpen: false,
   configDraft: "",
   configSaving: false,
@@ -200,21 +181,7 @@ function fallbackCopy(text: string, label: string) {
   document.body.removeChild(ta);
 }
 
-const ALL_NLM_FORMATS = [
-  "音频概览",
-  "视频概览",
-  "演示文稿",
-  "思维导图",
-  "报告",
-  "信息图",
-  "闪卡",
-  "测验",
-  "网站",
-  "漫画",
-];
-
 function renderInlineMd(raw: string): string {
-  // Replace Heptabase <hepta-mention> and markdown inline tokens safely after escaping
   const placeholders: string[] = [];
   const stash = (html: string) => {
     const idx = placeholders.length;
@@ -223,7 +190,6 @@ function renderInlineMd(raw: string): string {
   };
 
   let s = raw;
-  // 1. Heptabase mentions: <hepta-mention type="card" id="...">Label</hepta-mention>
   s = s.replace(
     /<hepta-mention\s+type="([^"]+)"\s+id="([^"]+)">([\s\S]*?)<\/hepta-mention>/g,
     (_m, mtype, mid, label) => {
@@ -236,24 +202,18 @@ function renderInlineMd(raw: string): string {
       return stash(`<span class="md-mention tag"># ${esc(label)}</span>`);
     }
   );
-  // 2. Inline code spans
   s = s.replace(/`([^`\n]+)`/g, (_m, code) => stash(`<code>${esc(code)}</code>`));
-  // 3. Markdown links [text](url)
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label, url) =>
     stash(`<a href="javascript:void(0)" data-open-url="${esc(url)}">${esc(label)} ↗</a>`)
   );
-  // 4. Heptabase file embeds ![...](heptabase://...)
   s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt, src) =>
     stash(`<span class="pill">🖼 ${esc(alt || "内嵌图片/SVG")} (${esc(src.slice(0, 36))})</span>`)
   );
 
-  // Escape remaining raw HTML
   s = esc(s);
-  // Bold & italic
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
 
-  // Restore placeholders
   return s.replace(/\u0000P(\d+)\u0000/g, (_m, i) => placeholders[Number(i)] || "");
 }
 
@@ -266,13 +226,11 @@ function renderMarkdown(raw: string): string {
   while (i < lines.length) {
     const line = lines[i];
     const trimmed = line.trim();
-
     if (!trimmed) {
       i++;
       continue;
     }
 
-    // Fenced code block
     if (trimmed.startsWith("```")) {
       const codeLines: string[] = [];
       i++;
@@ -285,14 +243,12 @@ function renderMarkdown(raw: string): string {
       continue;
     }
 
-    // Horizontal rule
     if (/^([-*_]){3,}$/.test(trimmed)) {
       out.push("<hr />");
       i++;
       continue;
     }
 
-    // Headings
     const hm = trimmed.match(/^(#{1,4})\s+(.*)$/);
     if (hm) {
       const lvl = hm[1].length;
@@ -301,19 +257,13 @@ function renderMarkdown(raw: string): string {
       continue;
     }
 
-    // Table (header | ... followed by | --- |)
     if (
       trimmed.includes("|") &&
       i + 1 < lines.length &&
       /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
     ) {
       const splitRow = (row: string) =>
-        row
-          .trim()
-          .replace(/^\|/, "")
-          .replace(/\|$/, "")
-          .split("|")
-          .map((c) => c.trim());
+        row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
       const headers = splitRow(line);
       i += 2;
       const bodyRows: string[][] = [];
@@ -329,7 +279,6 @@ function renderMarkdown(raw: string): string {
       continue;
     }
 
-    // Blockquote
     if (trimmed.startsWith(">")) {
       const qLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith(">")) {
@@ -340,7 +289,6 @@ function renderMarkdown(raw: string): string {
       continue;
     }
 
-    // Unordered list / Task list
     if (/^\s*[-*+]\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
@@ -354,7 +302,6 @@ function renderMarkdown(raw: string): string {
       continue;
     }
 
-    // Ordered list
     if (/^\s*\d+\.\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
@@ -366,7 +313,6 @@ function renderMarkdown(raw: string): string {
       continue;
     }
 
-    // Paragraph
     const pLines: string[] = [];
     while (
       i < lines.length &&
@@ -387,7 +333,7 @@ function renderMarkdown(raw: string): string {
   return out.join("\n");
 }
 
-const app = new App({ name: "Heptabase 研学台", version: "0.3.0" }, {});
+const app = new App({ name: "Heptabase 研学台", version: "0.4.0" }, {});
 
 async function callAppTool(name: string, args: Record<string, any> = {}): Promise<any> {
   const res: any = await app.callServerTool({ name, arguments: args });
@@ -409,18 +355,6 @@ function applyDashboard(payload: any) {
   state.dashboard = payload;
   state.loading = false;
   state.error = null;
-  if (payload.initialTab && ["radar", "pulse", "audit", "recall", "views"].includes(payload.initialTab)) {
-    state.activeTab = payload.initialTab;
-  }
-  const views = payload.savedViews || [];
-  if (!state.activeViewId && views.length > 0) {
-    state.activeViewId = views[0].id;
-  }
-  if (payload.initialQuery && !state.recallQuery) {
-    state.recallQuery = payload.initialQuery;
-    state.activeTab = "recall";
-    void runRecall(payload.initialQuery);
-  }
   if (payload.initialCardDetail) {
     state.drawerCard = payload.initialCardDetail;
     state.drawerOpen = true;
@@ -438,12 +372,7 @@ async function loadDashboard(refresh = false) {
     const data = await callAppTool("app_get_dashboard", { refresh });
     applyDashboard(data);
     if (refresh) {
-      showToast(
-        `快照已更新（雷达 ${data?.radar?.counts?.total ?? 0} 条 · 卡片 ${data?.audit?.totalCards ?? 0} 张）`
-      );
-      if (state.activeTab === "views" && state.activeViewId) {
-        void loadSavedView(state.activeViewId);
-      }
+      showToast(`快照已更新（雷达 ${data?.radar?.counts?.total ?? 0} 条）`);
     }
   } catch (err: any) {
     state.error = err?.message || String(err);
@@ -562,9 +491,7 @@ function openRadarDrawer(itemId: string) {
 }
 
 function buildNotebookLmUrl(item: any): string {
-  if (item?.arxivId) {
-    return `https://arxiv.org/pdf/${item.arxivId}`;
-  }
+  if (item?.arxivId) return `https://arxiv.org/pdf/${item.arxivId}`;
   return String(item?.url || "");
 }
 
@@ -653,7 +580,6 @@ function buildDeepLearnPrompt(item: any): string {
 
 async function launchDeepLearn(item: any) {
   const prompt = buildDeepLearnPrompt(item);
-  // Automatically mark as learning locally
   if (item.status === "unread") {
     void updateRadarStatus(item.id, "learning");
   }
@@ -707,6 +633,29 @@ async function attachRadarToContext(item: any) {
   }
 }
 
+async function attachCardToContext(card: SelectedCard) {
+  if (!state.canAttachContext) return;
+  try {
+    await app.updateModelContext({
+      content: [
+        {
+          type: "text" as const,
+          text: `Heptabase Card: ${card.title}\nID: ${card.id}\nType: ${card.objectType}\nTags: ${card.tags.join(", ") || "无"}\nMention: <hepta-mention type="card" id="${card.id}">${card.title}</hepta-mention>`,
+          _meta: {
+            "com.google.antigravity/ui": {
+              label: card.title.slice(0, 28),
+              description: `${typeLabel(card.objectType)} · ${card.id}`,
+            },
+          },
+        } as any,
+      ],
+    });
+    showToast("已将该卡片附到下条消息上下文");
+  } catch (err: any) {
+    showToast(`附加失败: ${err?.message || err}`);
+  }
+}
+
 async function openExternalUrl(url: string) {
   if (!url) return;
   if (state.canOpenLinks) {
@@ -718,46 +667,6 @@ async function openExternalUrl(url: string) {
     }
   }
   copyText(url, "原文链接");
-}
-
-async function runRecall(queryInput?: string) {
-  const q = (queryInput ?? state.recallQuery).trim();
-  state.recallQuery = q;
-  if (!q) {
-    state.recallResult = null;
-    render();
-    return;
-  }
-  state.recallLoading = true;
-  render();
-  try {
-    const res = await callAppTool("app_recall", {
-      query: q,
-      mode: state.recallMode,
-      limit: 24,
-    });
-    state.recallResult = res;
-  } catch (err: any) {
-    showToast(`检索失败: ${err?.message || err}`);
-  } finally {
-    state.recallLoading = false;
-    render();
-  }
-}
-
-async function loadSavedView(viewId: string) {
-  state.activeViewId = viewId;
-  state.viewLoading = true;
-  render();
-  try {
-    const res = await callAppTool("app_run_saved_view", { view: viewId });
-    state.viewResult = res;
-  } catch (err: any) {
-    showToast(`视图加载失败: ${err?.message || err}`);
-  } finally {
-    state.viewLoading = false;
-    render();
-  }
 }
 
 async function openCardDetail(cardId: string, objectType?: string) {
@@ -788,30 +697,6 @@ async function openCardDetail(cardId: string, objectType?: string) {
   }
 }
 
-async function runOrphanScan() {
-  state.orphanScanning = true;
-  render();
-  try {
-    const res = await callAppTool("app_scan_orphans", {
-      tag_filter: state.orphanTagFilter.trim() || undefined,
-      limit: 12,
-      only_unscanned: true,
-    });
-    state.lastOrphanScan = res?.scan || null;
-    if (res?.dashboard) {
-      state.dashboard = res.dashboard;
-    }
-    showToast(
-      `已抽检 ${res?.scan?.scannedCount ?? 0} 张，发现 ${res?.scan?.orphanFoundCount ?? 0} 张 0 反链孤岛`
-    );
-  } catch (err: any) {
-    showToast(`反链抽检失败: ${err?.message || err}`);
-  } finally {
-    state.orphanScanning = false;
-    render();
-  }
-}
-
 async function saveConfigDraft() {
   state.configError = null;
   let parsed: any;
@@ -829,9 +714,6 @@ async function saveConfigDraft() {
     applyDashboard(updated);
     state.configOpen = false;
     showToast("配置已保存到 ~/.config/heptabase-lens/config.json");
-    if (state.activeTab === "views" && state.activeViewId) {
-      void loadSavedView(state.activeViewId);
-    }
   } catch (err: any) {
     state.configError = err?.message || String(err);
   } finally {
@@ -840,114 +722,7 @@ async function saveConfigDraft() {
   }
 }
 
-function toggleSelect(card: SelectedCard) {
-  if (state.selected[card.id]) {
-    delete state.selected[card.id];
-  } else {
-    state.selected[card.id] = card;
-  }
-  render();
-}
-
-function selectMany(cards: SelectedCard[], label: string) {
-  let added = 0;
-  for (const c of cards) {
-    if (c.id && !state.selected[c.id]) {
-      state.selected[c.id] = c;
-      added++;
-    }
-  }
-  showToast(added > 0 ? `已加入 ${added} 张${label}` : `${label}已在托盘中`);
-  render();
-}
-
-function clearSelection() {
-  state.selected = {};
-  render();
-}
-
-function formatSelectionText(cards: SelectedCard[]): string {
-  const lines = cards.map((c, idx) => {
-    const tags = c.tags.length ? ` [${c.tags.join(", ")}]` : "";
-    return `${idx + 1}. ${c.title} (id: ${c.id}, type: ${c.objectType})${tags}`;
-  });
-  return `以下是我从「卡片库透视」选中的 ${cards.length} 张 Heptabase 卡片：\n` + lines.join("\n");
-}
-
-async function attachCardsToContext(cards: SelectedCard[]) {
-  if (!state.canAttachContext || cards.length === 0) return;
-  try {
-    const blocks = cards.map((c) => ({
-      type: "text" as const,
-      text: `Heptabase Card: ${c.title}\nID: ${c.id}\nType: ${c.objectType}\nTags: ${c.tags.join(", ") || "无"}\nMention: <hepta-mention type="card" id="${c.id}">${c.title}</hepta-mention>`,
-      _meta: {
-        "com.google.antigravity/ui": {
-          label: c.title.slice(0, 28),
-          description: `${typeLabel(c.objectType)} · ${c.id}`,
-          group: { label: `Heptabase 卡片 (${cards.length})` },
-        },
-      },
-    }));
-    await app.updateModelContext({ content: blocks as any });
-    showToast(`已将 ${cards.length} 张卡片附到下条消息上下文`);
-  } catch (err: any) {
-    showToast(`附加失败: ${err?.message || err}`);
-  }
-}
-
-async function sendCardsToChat(cards: SelectedCard[], customInstruction?: string) {
-  if (!state.canSendMessage || cards.length === 0) return;
-  const text =
-    formatSelectionText(cards) +
-    "\n\n" +
-    (customInstruction || "请结合我的 Space Instructions，先阅读这些卡片并给出建议方案（任何改动前先列出清单等我确认）。");
-  try {
-    await app.sendMessage({
-      role: "user",
-      content: [{ type: "text", text }],
-    });
-    showToast(`已发送 ${cards.length} 张卡片到当前对话`);
-  } catch (err: any) {
-    showToast(`发送失败: ${err?.message || err}`);
-  }
-}
-
-function renderCardRow(item: {
-  id: string;
-  title: string;
-  objectType?: string;
-  tags?: string[];
-  metaPills?: string[];
-  snippets?: string[];
-}): string {
-  const isSel = Boolean(state.selected[item.id]);
-  const otype = item.objectType || "note";
-  const tags = item.tags || [];
-  const encoded = esc(JSON.stringify({ id: item.id, title: item.title, objectType: otype, tags }));
-  const tagPills = tags.slice(0, 4).map((t) => `<span class="pill">${esc(t)}</span>`).join("");
-  const extraPills = (item.metaPills || []).join("");
-  const snips = (item.snippets || [])
-    .slice(0, 2)
-    .map((s) => `<div class="card-snippet">${esc(s)}</div>`)
-    .join("");
-
-  return `
-    <div class="card-row ${isSel ? "selected" : ""}">
-      <input type="checkbox" class="card-check" data-select="${encoded}" ${isSel ? "checked" : ""} />
-      <div class="card-body" data-open-card="${esc(item.id)}" data-open-type="${esc(otype)}">
-        <div class="card-title">${esc(item.title)}</div>
-        <div class="card-meta">
-          <span class="pill accent">${esc(typeLabel(otype))}</span>
-          ${extraPills}
-          ${tagPills}
-        </div>
-        ${snips}
-      </div>
-    </div>
-  `;
-}
-
-function renderRadarTab(d: any): string {
+function renderRadarFeed(d: any): string {
   const r = d.radar || { counts: {}, items: [], lookbackDays: 30 };
   const c = r.counts || {};
   const allItems: any[] = r.items || [];
@@ -963,7 +738,6 @@ function renderRadarTab(d: any): string {
     return true;
   });
 
-  // Group by date
   const byDate: Record<string, any[]> = {};
   const dates: string[] = [];
   for (const it of filtered) {
@@ -1039,17 +813,17 @@ function renderRadarTab(d: any): string {
       <div class="kpi-card">
         <div class="kpi-label">近 ${r.lookbackDays} 天雷达情报</div>
         <div class="kpi-val accent">${c.total ?? 0}</div>
-        <div class="kpi-sub">🔥深度带学 ${c.deep ?? 0} · 👀顺手了解 ${c.skim ?? 0}</div>
+        <div class="kpi-sub">🔥深度 ${c.deep ?? 0} · 👀顺手 ${c.skim ?? 0}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">待学（未读）</div>
+        <div class="kpi-label">未读待学</div>
         <div class="kpi-val ${(c.unread ?? 0) > 0 ? "warn" : ""}">${c.unread ?? 0}</div>
-        <div class="kpi-sub">等待挑选进入深度带学</div>
+        <div class="kpi-sub">可先送 NotebookLM 粗学热身</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">带学中</div>
         <div class="kpi-val accent">${c.learning ?? 0}</div>
-        <div class="kpi-sub">已发起深度带学尚未闭环</div>
+        <div class="kpi-sub">粗学或精学进行中</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">已沉淀</div>
@@ -1059,7 +833,7 @@ function renderRadarTab(d: any): string {
     </div>
 
     <div class="panel" style="padding:10px 12px;">
-      <div class="radar-filters" style="margin-bottom:0;">
+      <div class="radar-filters">
         <div class="filter-pills">
           <button class="fpill ${state.radarStatusFilter === "all" ? "active" : ""}" data-rfilter-status="all">全部 (${c.total ?? 0})</button>
           <button class="fpill ${state.radarStatusFilter === "unread" ? "active" : ""}" data-rfilter-status="unread">未读 (${c.unread ?? 0})</button>
@@ -1098,7 +872,7 @@ function renderRadarDrawer(): string {
   }
   const selectedRelCount = Object.keys(relMap).length;
 
-  let previewBody = `<div class="empty">点击「拉取速览」获取 arXiv 摘要或 firecrawl-local 原文 Markdown</div>`;
+  let previewBody = `<div class="empty">点击「重新拉取」获取 arXiv 摘要或 firecrawl-local 原文 Markdown</div>`;
   if (state.radarPreviewLoading && !preview) {
     previewBody = `<div class="empty">正在本地拉取原文/摘要速览...</div>`;
   } else if (preview) {
@@ -1222,7 +996,7 @@ function renderRadarDrawer(): string {
                 ${state.radarDeepRelatedLoading ? "深搜中..." : "🔍 深搜卡片库"}
               </button>
             </div>
-            <div class="panel-sub" style="margin-bottom:8px;">勾选的旧卡会自动带入深度带学提示词，让 Agent 做类比与 SSOT 查重；点标题可先预览旧卡。</div>
+            <div class="panel-sub" style="margin-bottom:8px;">勾选的旧卡会自动带入深度带学提示词，让 Agent 做类比与 SSOT 查重；点标题可精排阅读旧卡。</div>
             <div class="item-list">${relListHtml}</div>
           </div>
         </div>
@@ -1247,464 +1021,7 @@ function renderRadarDrawer(): string {
   `;
 }
 
-function renderPulseTab(d: any): string {
-  const p = d.pulse;
-  const a = d.audit;
-  const series = p.activitySeries || [];
-  const maxVal = Math.max(1, ...series.map((s: any) => Math.max(s.edited || 0, s.created || 0)));
-
-  const chartHtml = series
-    .map((s: any) => {
-      const hEdit = Math.max(2, Math.round(((s.edited || 0) / maxVal) * 56));
-      const hCreate = Math.max(2, Math.round(((s.created || 0) / maxVal) * 56));
-      return `
-        <div class="chart-col" title="${esc(s.date)} · 新建 ${s.created} / 编辑 ${s.edited}">
-          <div class="chart-bars">
-            <div class="bar-create" style="height:${s.created ? hCreate : 2}px;opacity:${s.created ? 0.9 : 0.18}"></div>
-            <div class="bar-edit" style="height:${s.edited ? hEdit : 2}px;opacity:${s.edited ? 0.85 : 0.18}"></div>
-          </div>
-          <div class="chart-lbl">${esc(s.label.slice(3))}</div>
-        </div>
-      `;
-    })
-    .join("");
-
-  const inboxHtml =
-    (p.inboxItems || []).length > 0
-      ? p.inboxItems
-          .map((it: any) =>
-            renderCardRow({
-              id: it.cardId || it.inboxItemId,
-              title: it.title || "(无标题)",
-              objectType: it.objectType || "note",
-              tags: it.tags || [],
-              metaPills: [
-                `<span class="pill ${it.isStale ? "danger" : "warn"}">${it.ageDays}d${it.isStale ? " · 超期GC" : ""}</span>`,
-                it.source ? `<span class="pill">${esc(it.source)}</span>` : "",
-              ],
-            })
-          )
-          .join("")
-      : `<div class="empty">Inbox 已清空，零积压</div>`;
-
-  const todoHtml =
-    (p.todoCards || []).length > 0
-      ? p.todoCards
-          .map((c: any) =>
-            renderCardRow({
-              id: c.id,
-              title: c.title,
-              objectType: c.objectType,
-              tags: c.tags,
-              metaPills: [
-                c.editedDaysAgo != null ? `<span class="pill">更新于 ${c.editedDaysAgo}d 前</span>` : "",
-              ],
-            })
-          )
-          .join("")
-      : `<div class="empty">当前没有匹配待办标签的卡片</div>`;
-
-  const recentNotesHtml =
-    (p.recentNotes || []).length > 0
-      ? p.recentNotes
-          .slice(0, 12)
-          .map((c: any) =>
-            renderCardRow({
-              id: c.id,
-              title: c.title,
-              objectType: c.objectType,
-              tags: c.tags,
-              metaPills: [`<span class="pill">${esc(fmtDateShort(c.lastEditedTime))}</span>`],
-            })
-          )
-          .join("")
-      : `<div class="empty">近 ${p.recentDays} 天无更新卡片</div>`;
-
-  const journalsHtml =
-    (p.recentJournals || []).length > 0
-      ? p.recentJournals
-          .map((j: any) =>
-            renderCardRow({
-              id: j.id,
-              title: `${j.id} · ${j.title}`,
-              objectType: "journal",
-              tags: j.tags || [],
-              metaPills: [],
-            })
-          )
-          .join("")
-      : `<div class="empty">暂无近期 Journal</div>`;
-
-  return `
-    <div class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">卡片库总量</div>
-        <div class="kpi-val accent">${a.totalCards}</div>
-        <div class="kpi-sub">白板 ${a.whiteboardCount} · 未打标笔记 ${a.untaggedCount}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Inbox 活跃条目</div>
-        <div class="kpi-val ${p.inboxStaleCount > 0 ? "danger" : p.inboxTotal > 0 ? "warn" : ""}">${p.inboxTotal}</div>
-        <div class="kpi-sub">超 ${p.inboxGcDays} 天待 GC：${p.inboxStaleCount} 条</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">待办卡片</div>
-        <div class="kpi-val">${p.todoCount}</div>
-        <div class="kpi-sub">按待办关键词自动聚合</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">近 ${p.recentDays} 天活跃</div>
-        <div class="kpi-val">${p.recentActiveCount}</div>
-        <div class="kpi-sub">非 Journal 卡片更新数</div>
-      </div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head">
-        <div class="panel-title">近 ${p.recentDays} 天卡片活跃趋势</div>
-        <div class="legend">
-          <span><i class="swatch" style="background:var(--ok)"></i>新建</span>
-          <span><i class="swatch" style="background:var(--accent)"></i>编辑</span>
-        </div>
-      </div>
-      <div class="chart-wrap">${chartHtml}</div>
-    </div>
-
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">Inbox 雷达 <span class="pill ${p.inboxStaleCount > 0 ? "danger" : ""}">${p.inboxTotal}</span></div>
-          ${p.inboxItems.length > 0 ? `<button class="sm" data-action="select-inbox">全选 Inbox</button>` : ""}
-        </div>
-        <div class="item-list">${inboxHtml}</div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">✅ 待办卡片 <span class="pill">${p.todoCount}</span></div>
-          ${p.todoCount > 0 ? `<button class="sm" data-action="select-todo">全选待办</button>` : ""}
-        </div>
-        <div class="item-list">${todoHtml}</div>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">近期活跃笔记</div>
-          <span class="panel-sub">点击任意卡片下钻正文 / 高亮 / 反链</span>
-        </div>
-        <div class="item-list">${recentNotesHtml}</div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">近期 Journal</div>
-        </div>
-        <div class="item-list">${journalsHtml}</div>
-      </div>
-    </div>
-  `;
-}
-
-function renderAuditTab(d: any): string {
-  const a = d.audit;
-  const maxTagCount = Math.max(
-    1,
-    ...(a.tagGroups || []).flatMap((g: any) => (g.tags || []).map((t: any) => t.cardCount || 0))
-  );
-
-  const groupsHtml = (a.tagGroups || [])
-    .map((g: any) => {
-      const rows = (g.tags || [])
-        .map((t: any) => {
-          const pct = Math.max(2, Math.round(((t.cardCount || 0) / maxTagCount) * 100));
-          const fillCls = g.isArchive ? "muted" : t.isPublic ? "public" : "";
-          const pubBadge = t.isPublic ? `<span class="pill ok">公开区</span>` : "";
-          return `
-            <div class="tag-bar-row" data-jump-tag="${esc(t.name)}" title="点击在检索页搜索相关卡片">
-              <div class="tag-name" style="padding-left:${t.isSubtag ? 12 : 0}px">${esc(t.name)} ${pubBadge}</div>
-              <div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${pct}%"></div></div>
-              <div class="tag-count">${t.cardCount}</div>
-            </div>
-          `;
-        })
-        .join("");
-      return `
-        <div class="group-block">
-          <div class="group-head">
-            <span>${esc(g.name)} ${g.isArchive ? '<span class="pill">归档</span>' : ""}</span>
-            <span>${g.totalCards} 次打标</span>
-          </div>
-          ${rows}
-        </div>
-      `;
-    })
-    .join("");
-
-  const clustersHtml =
-    (a.topicClusters || []).length > 0
-      ? a.topicClusters
-          .map((cl: any) => {
-            const open = Boolean(state.expandedClusters[cl.topic]);
-            const cardsHtml = open
-              ? `<div class="cluster-body">
-                  ${(cl.cards || [])
-                    .map((c: any) =>
-                      renderCardRow({
-                        id: c.id,
-                        title: c.title,
-                        objectType: c.objectType,
-                        tags: c.tags,
-                      })
-                    )
-                    .join("")}
-                </div>`
-              : "";
-            return `
-              <div class="cluster-card">
-                <div class="cluster-head" data-toggle-cluster="${esc(cl.topic)}">
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <strong>${esc(cl.topic)}</strong>
-                    <span class="pill accent">${cl.count} 张</span>
-                    ${
-                      cl.hasWhiteboard
-                        ? `<span class="pill ok">已有白板</span>`
-                        : `<span class="pill warn">可评估升格白板</span>`
-                    }
-                  </div>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <button class="sm" data-select-cluster="${esc(cl.topic)}">选中此簇</button>
-                    <span class="panel-sub">${open ? "收起 ▲" : "展开 ▼"}</span>
-                  </div>
-                </div>
-                ${cardsHtml}
-              </div>
-            `;
-          })
-          .join("")
-      : `<div class="empty">暂无达到 ≥ ${a.clusterThreshold} 张阈值的专题聚集</div>`;
-
-  const untaggedHtml =
-    (a.untaggedNotes || []).length > 0
-      ? a.untaggedNotes
-          .slice(0, 20)
-          .map((c: any) =>
-            renderCardRow({
-              id: c.id,
-              title: c.title,
-              objectType: "note",
-              tags: [],
-              metaPills: [
-                c.editedDaysAgo != null ? `<span class="pill">编辑于 ${c.editedDaysAgo}d 前</span>` : "",
-              ],
-            })
-          )
-          .join("")
-      : `<div class="empty">所有普通笔记都已打标</div>`;
-
-  const orphansList = state.lastOrphanScan?.orphans || a.knownOrphans || [];
-  const orphansHtml =
-    orphansList.length > 0
-      ? orphansList
-          .slice(0, 20)
-          .map((c: any) =>
-            renderCardRow({
-              id: c.id,
-              title: c.title,
-              objectType: c.objectType,
-              tags: c.tags || [],
-              metaPills: [`<span class="pill warn">0 反链</span>`],
-            })
-          )
-          .join("")
-      : `<div class="empty">点击上方「抽检反链」按需扫描 0 反链孤岛（零大模型 Token 消耗）</div>`;
-
-  return `
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">Tag-First 资产分布</div>
-          <span class="panel-sub">共 ${a.totalCards} 张 · 白板 ${a.whiteboardCount} 个</span>
-        </div>
-        ${groupsHtml || '<div class="empty">暂无标签数据</div>'}
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">专题聚集与白板升格信号 <span class="pill">≥ ${a.clusterThreshold} 张</span></div>
-        </div>
-        ${clustersHtml}
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">未打标普通笔记 <span class="pill ${a.untaggedCount > 0 ? "warn" : "ok"}">${a.untaggedCount}</span></div>
-          ${a.untaggedCount > 0 ? `<button class="sm" data-action="select-untagged">全选前 20 张</button>` : ""}
-        </div>
-        <div class="item-list">${untaggedHtml}</div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">反链孤岛巡检 <span class="pill">已扫 ${a.scannedBacklinkCount} / 孤岛 ${a.knownOrphanCount}</span></div>
-        </div>
-        <div class="search-bar">
-          <input type="text" id="orphan-tag-input" placeholder="可选：按 Tag 关键词限定抽检（如 Ref / Ask）" value="${esc(state.orphanTagFilter)}" />
-          <button class="primary" data-action="scan-orphans" ${state.orphanScanning ? "disabled" : ""}>
-            ${state.orphanScanning ? "扫描中..." : "抽检 12 张反链"}
-          </button>
-        </div>
-        <div class="item-list">${orphansHtml}</div>
-      </div>
-    </div>
-  `;
-}
-
-function renderRecallTab(d: any): string {
-  const clusters = (d.audit?.topicClusters || []).slice(0, 8);
-  const chipsHtml = clusters
-    .map((cl: any) => `<span class="chip" data-quick-query="${esc(cl.topic)}">${esc(cl.topic)} (${cl.count})</span>`)
-    .join("");
-
-  let bodyHtml = `<div class="empty">输入技术主题或关键词，按你的 Ask / Ref / Exp / Paper 体系分桶召回历史沉淀</div>`;
-  if (state.recallLoading) {
-    bodyHtml = `<div class="empty">正在并行检索 Heptabase...</div>`;
-  } else if (state.recallResult) {
-    const r = state.recallResult;
-    if (r.totalMatches === 0) {
-      bodyHtml = `<div class="empty">未找到「${esc(r.query)}」相关卡片${r.cliError ? `（${esc(r.cliError)}）` : ""}</div>`;
-    } else {
-      const fallbackNote = r.usedCacheFallback
-        ? `<div class="banner" style="margin-bottom:10px;border-radius:6px;">Heptabase CLI 暂不可用，当前仅按本地缓存标题匹配</div>`
-        : "";
-      bodyHtml =
-        fallbackNote +
-        `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <span class="panel-sub">命中 ${r.totalMatches} 张 · 模式: ${esc(r.mode)}</span>
-          <button class="sm" data-action="select-recall-all">全部加入托盘</button>
-        </div>` +
-        (r.buckets || [])
-          .map(
-            (b: any) => `
-          <div class="panel">
-            <div class="panel-head">
-              <div class="panel-title">${esc(b.label)} <span class="pill accent">${b.count}</span></div>
-            </div>
-            <div class="item-list">
-              ${(b.items || [])
-                .map((it: any) =>
-                  renderCardRow({
-                    id: it.id,
-                    title: it.title,
-                    objectType: it.objectType,
-                    tags: it.tags,
-                    metaPills: [
-                      ...(it.matchSources || []).map(
-                        (s: string) => `<span class="pill">${s === "semantic" ? "语义" : s === "keyword" ? "关键词" : "缓存"}</span>`
-                      ),
-                      it.lastEditedTime ? `<span class="pill">${esc(fmtDateShort(it.lastEditedTime))}</span>` : "",
-                    ],
-                    snippets: it.snippets,
-                  })
-                )
-                .join("")}
-            </div>
-          </div>
-        `
-          )
-          .join("");
-    }
-  }
-
-  return `
-    <div class="panel">
-      <div class="panel-head">
-        <div class="panel-title">以新带旧 · 分层检索</div>
-        <span class="panel-sub">面板内检索消耗 0 大模型 Token，挑好卡片后可一键附到对话</span>
-      </div>
-      <div class="search-bar">
-        <input type="text" id="recall-input" placeholder="输入关键词或自然语言问题（如 FSDP、显存管理、RDMA）..." value="${esc(state.recallQuery)}" />
-        <div class="mode-group">
-          <button class="mode-btn ${state.recallMode === "hybrid" ? "active" : ""}" data-recall-mode="hybrid">混合</button>
-          <button class="mode-btn ${state.recallMode === "keyword" ? "active" : ""}" data-recall-mode="keyword">关键词</button>
-          <button class="mode-btn ${state.recallMode === "semantic" ? "active" : ""}" data-recall-mode="semantic">语义</button>
-        </div>
-        <button class="primary" data-action="do-recall" ${state.recallLoading ? "disabled" : ""}>检索</button>
-      </div>
-      ${chipsHtml ? `<div class="quick-chips">${chipsHtml}</div>` : ""}
-    </div>
-    ${bodyHtml}
-  `;
-}
-
-function renderViewsTab(d: any): string {
-  const views = d.savedViews || [];
-  const pillsHtml = views
-    .map(
-      (v: any) => `
-      <button class="view-pill ${state.activeViewId === v.id ? "active" : ""}" data-select-view="${esc(v.id)}">
-        <span>${esc(v.name)}</span>
-        <span class="tab-badge">${v.count ?? 0}</span>
-      </button>
-    `
-    )
-    .join("");
-
-  let contentHtml = `<div class="empty">选择一个定制视图查看结果</div>`;
-  if (state.viewLoading) {
-    contentHtml = `<div class="empty">正在执行视图筛选...</div>`;
-  } else if (state.viewResult) {
-    const vr = state.viewResult;
-    const items = vr.items || [];
-    contentHtml = `
-      <div class="panel">
-        <div class="panel-head">
-          <div>
-            <div class="panel-title">${esc(vr.view?.name || "")} <span class="pill accent">${vr.totalCount} 条</span></div>
-            ${vr.view?.description ? `<div class="panel-sub">${esc(vr.view.description)}</div>` : ""}
-          </div>
-          ${items.length > 0 ? `<button class="sm" data-action="select-view-items">选中当前列表</button>` : ""}
-        </div>
-        <div class="item-list">
-          ${
-            items.length > 0
-              ? items
-                  .map((it: any) =>
-                    renderCardRow({
-                      id: it.id,
-                      title: it.title,
-                      objectType: it.objectType,
-                      tags: it.tags || [],
-                      metaPills: [
-                        it.ageDays != null ? `<span class="pill warn">停留 ${it.ageDays}d</span>` : "",
-                        it.editedDaysAgo != null ? `<span class="pill">编辑于 ${it.editedDaysAgo}d 前</span>` : "",
-                      ],
-                    })
-                  )
-                  .join("")
-              : `<div class="empty">该视图当前命中 0 条记录</div>`
-          }
-        </div>
-      </div>
-    `;
-  }
-
-  return `
-    <div class="panel">
-      <div class="panel-head">
-        <div class="panel-title">定制 Saved Views</div>
-        <button class="sm" data-action="open-config">⚙ 编辑规则与视图</button>
-      </div>
-      <div class="view-tabs">${pillsHtml || '<span class="panel-sub">尚未配置 Saved View</span>'}</div>
-    </div>
-    ${contentHtml}
-  `;
-}
-
-function renderDrawer(): string {
+function renderCardDrawer(): string {
   if (!state.drawerOpen) return "";
   if (state.drawerLoading) {
     return `
@@ -1721,7 +1038,6 @@ function renderDrawer(): string {
   }
   const c = state.drawerCard;
   if (!c) return "";
-  const isSel = Boolean(state.selected[c.id]);
   const blHtml =
     (c.backlinks || []).length > 0
       ? c.backlinks
@@ -1780,7 +1096,7 @@ function renderDrawer(): string {
                 ? state.drawerRawMode
                   ? `<div class="prose">${esc(c.body)}</div>`
                   : `<div class="md-view">${renderMarkdown(c.body)}</div>`
-                : `<div class="prose">(无文本内容，可能为 PDF/媒体卡，可点击下方带入对话让 Agent 读取)</div>`
+                : `<div class="prose">(无文本内容，可能为 PDF/媒体卡)</div>`
             }
           </div>
 
@@ -1794,7 +1110,6 @@ function renderDrawer(): string {
 
         <div class="drawer-foot">
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button data-action="drawer-toggle-select">${isSel ? "✓ 已在托盘" : "+ 加入托盘"}</button>
             <button data-action="drawer-copy-mention">复制 @mention</button>
             <button data-action="drawer-copy-id">复制 ID</button>
           </div>
@@ -1815,7 +1130,7 @@ function renderConfigModal(): string {
       <div class="drawer" data-stop-prop="1">
         <div class="drawer-head">
           <div>
-            <div class="brand-title">定制规则与 Saved Views 配置</div>
+            <div class="brand-title">每日雷达与 NotebookLM 规则配置</div>
             <div class="panel-sub">仅保存在本机 ${esc(cfgPath)}（不会修改 Heptabase 空间）</div>
           </div>
           <button class="ghost sm" data-action="close-config">✕</button>
@@ -1824,7 +1139,7 @@ function renderConfigModal(): string {
           ${state.configError ? `<div class="banner" style="margin-bottom:10px;border-radius:6px;">${esc(state.configError)}</div>` : ""}
           <textarea class="code-editor" id="config-json-editor">${esc(state.configDraft)}</textarea>
           <div class="panel-sub" style="margin-top:8px;">
-            可自定义字段：<code>radar_lookback_days</code>、<code>radar_section_headings</code>、<code>notebooklm_formats</code>、<code>notebooklm_focus_template</code>、<code>inbox_gc_days</code>、<code>whiteboard_cluster_threshold</code>、<code>recall_buckets</code>、<code>saved_views</code>。
+            常用字段：<code>radar_lookback_days</code>、<code>radar_section_headings</code>、<code>notebooklm_formats</code>、<code>notebooklm_focus_template</code>。
           </div>
         </div>
         <div class="drawer-foot">
@@ -1838,30 +1153,12 @@ function renderConfigModal(): string {
   `;
 }
 
-function renderTray(): string {
-  const cards = Object.values(state.selected);
-  if (cards.length === 0) return "";
-  return `
-    <div class="tray">
-      <div class="tray-info">
-        <span>已选 ${cards.length} 张卡片</span>
-        <button class="ghost sm" data-action="clear-selection">清空</button>
-      </div>
-      <div class="tray-actions">
-        ${state.canAttachContext ? `<button class="primary" data-action="tray-attach">附为对话上下文</button>` : ""}
-        ${state.canSendMessage ? `<button data-action="tray-send">发给 Agent 处理</button>` : ""}
-        <button data-action="tray-copy-list">复制卡片清单</button>
-      </div>
-    </div>
-  `;
-}
-
 function render() {
   const root = document.getElementById("app");
   if (!root) return;
 
   if (state.loading && !state.dashboard) {
-    root.innerHTML = `<div class="empty">正在读取 Heptabase 卡片库快照...</div>`;
+    root.innerHTML = `<div class="empty">正在读取 Heptabase 每日雷达...</div>`;
     return;
   }
   if (state.error && !state.dashboard) {
@@ -1876,24 +1173,15 @@ function render() {
   }
 
   const d = state.dashboard;
-  const staleCount = d?.pulse?.inboxStaleCount || 0;
-  const unreadRadar = d?.radar?.counts?.unread || 0;
-  const dotCls = !d?.cliAvailable ? "err" : staleCount > 0 ? "warn" : "";
-  const surfaceHint = state.canSendMessage ? "会话侧栏 · 一键直发深度带学" : "全屏视图 · 一键复制带学指令";
-
-  let tabContent = "";
-  if (state.activeTab === "radar") tabContent = renderRadarTab(d);
-  else if (state.activeTab === "pulse") tabContent = renderPulseTab(d);
-  else if (state.activeTab === "audit") tabContent = renderAuditTab(d);
-  else if (state.activeTab === "recall") tabContent = renderRecallTab(d);
-  else tabContent = renderViewsTab(d);
+  const dotCls = !d?.cliAvailable ? "err" : "";
+  const surfaceHint = state.canSendMessage ? "会话侧栏 · 一键直发粗学/精学" : "全屏视图 · 一键复制指令";
 
   root.innerHTML = `
     <div class="topbar">
       <div class="brand">
-        <span class="brand-icon">◎</span>
+        <span class="brand-icon">📡</span>
         <div>
-          <div class="brand-title">Heptabase 研学台</div>
+          <div class="brand-title">Heptabase 研学台 · 每日雷达</div>
           <div class="sync-meta">
             <span class="dot ${dotCls}"></span>
             <span>同步于 ${esc(fmtRelative(d?.syncedAt))}</span>
@@ -1905,7 +1193,7 @@ function render() {
       <div class="topbar-actions">
         <button data-action="open-config">⚙ 规则</button>
         <button class="primary" data-action="refresh" ${state.refreshing ? "disabled" : ""}>
-          ${state.refreshing ? "刷新中..." : "↻ 刷新快照"}
+          ${state.refreshing ? "刷新中..." : "↻ 刷新"}
         </button>
       </div>
     </div>
@@ -1916,32 +1204,9 @@ function render() {
         : ""
     }
 
-    <div class="tabs">
-      <button class="tab-btn ${state.activeTab === "radar" ? "active" : ""}" data-tab="radar">
-        📡 每日雷达
-        ${unreadRadar > 0 ? `<span class="tab-badge alert">${unreadRadar} 未读</span>` : `<span class="tab-badge">${d?.radar?.counts?.total ?? 0}</span>`}
-      </button>
-      <button class="tab-btn ${state.activeTab === "pulse" ? "active" : ""}" data-tab="pulse">
-        脉搏与待办
-        ${staleCount > 0 ? `<span class="tab-badge alert">${staleCount} 超期</span>` : `<span class="tab-badge">${d?.pulse?.inboxTotal ?? 0}</span>`}
-      </button>
-      <button class="tab-btn ${state.activeTab === "audit" ? "active" : ""}" data-tab="audit">
-        资产巡检
-        <span class="tab-badge">${d?.audit?.untaggedCount ?? 0} 无标</span>
-      </button>
-      <button class="tab-btn ${state.activeTab === "recall" ? "active" : ""}" data-tab="recall">
-        以新带旧检索
-      </button>
-      <button class="tab-btn ${state.activeTab === "views" ? "active" : ""}" data-tab="views">
-        定制视图
-        <span class="tab-badge">${(d?.savedViews || []).length}</span>
-      </button>
-    </div>
-
-    <div class="main">${tabContent}</div>
-    ${renderTray()}
+    <div class="main">${renderRadarFeed(d)}</div>
     ${renderRadarDrawer()}
-    ${renderDrawer()}
+    ${renderCardDrawer()}
     ${renderConfigModal()}
     ${state.toast ? `<div class="toast">${esc(state.toast)}</div>` : ""}
   `;
@@ -1950,22 +1215,10 @@ function render() {
 }
 
 function bindEvents() {
-  document.querySelectorAll("[data-tab]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const tab = (el as HTMLElement).dataset.tab as TabId;
-      state.activeTab = tab;
-      render();
-      if (tab === "views" && state.activeViewId && !state.viewResult) {
-        void loadSavedView(state.activeViewId);
-      }
-    });
-  });
-
   document.querySelectorAll("[data-stop-prop]").forEach((el) => {
     el.addEventListener("click", (ev) => ev.stopPropagation());
   });
 
-  // Radar events
   document.querySelectorAll("[data-rfilter-status]").forEach((el) => {
     el.addEventListener("click", () => {
       state.radarStatusFilter = ((el as HTMLElement).dataset.rfilterStatus as any) || "all";
@@ -2073,15 +1326,6 @@ function bindEvents() {
     });
   });
 
-  // General card selection & navigation
-  document.querySelectorAll("[data-select]").forEach((el) => {
-    el.addEventListener("change", (ev) => {
-      ev.stopPropagation();
-      const raw = (el as HTMLElement).dataset.select;
-      if (raw) toggleSelect(JSON.parse(raw));
-    });
-  });
-
   document.querySelectorAll("[data-open-card]").forEach((el) => {
     el.addEventListener("click", () => {
       const id = (el as HTMLElement).dataset.openCard || "";
@@ -2089,71 +1333,6 @@ function bindEvents() {
       if (id) void openCardDetail(id, otype);
     });
   });
-
-  document.querySelectorAll("[data-toggle-cluster]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const topic = (el as HTMLElement).dataset.toggleCluster || "";
-      state.expandedClusters[topic] = !state.expandedClusters[topic];
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-select-cluster]").forEach((el) => {
-    el.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const topic = (el as HTMLElement).dataset.selectCluster || "";
-      const cl = (state.dashboard?.audit?.topicClusters || []).find((x: any) => x.topic === topic);
-      if (cl?.cards) selectMany(cl.cards, `「${topic}」卡片`);
-    });
-  });
-
-  document.querySelectorAll("[data-jump-tag]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const tagName = (el as HTMLElement).dataset.jumpTag || "";
-      state.activeTab = "recall";
-      state.recallQuery = tagName.replace(/^[^\w\u4e00-\u9fa5]+/, "").split(/[·|]/)[0].trim() || tagName;
-      state.recallMode = "keyword";
-      void runRecall(state.recallQuery);
-    });
-  });
-
-  document.querySelectorAll("[data-quick-query]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const q = (el as HTMLElement).dataset.quickQuery || "";
-      void runRecall(q);
-    });
-  });
-
-  document.querySelectorAll("[data-recall-mode]").forEach((el) => {
-    el.addEventListener("click", () => {
-      state.recallMode = ((el as HTMLElement).dataset.recallMode as any) || "hybrid";
-      render();
-    });
-  });
-
-  document.querySelectorAll("[data-select-view]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const vid = (el as HTMLElement).dataset.selectView || "";
-      if (vid) void loadSavedView(vid);
-    });
-  });
-
-  const recallInput = document.getElementById("recall-input") as HTMLInputElement | null;
-  if (recallInput) {
-    recallInput.addEventListener("input", () => {
-      state.recallQuery = recallInput.value;
-    });
-    recallInput.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") void runRecall(recallInput.value);
-    });
-  }
-
-  const orphanInput = document.getElementById("orphan-tag-input") as HTMLInputElement | null;
-  if (orphanInput) {
-    orphanInput.addEventListener("input", () => {
-      state.orphanTagFilter = orphanInput.value;
-    });
-  }
 
   const cfgEditor = document.getElementById("config-json-editor") as HTMLTextAreaElement | null;
   if (cfgEditor) {
@@ -2168,8 +1347,6 @@ function bindEvents() {
       const radarItem = getRadarItemById(state.radarDrawerId);
 
       if (act === "refresh") void loadDashboard(true);
-      else if (act === "do-recall") void runRecall();
-      else if (act === "scan-orphans") void runOrphanScan();
       else if (act === "close-radar-drawer") {
         state.radarDrawerId = null;
         render();
@@ -2205,65 +1382,24 @@ function bindEvents() {
         render();
       } else if (act === "save-config") {
         void saveConfigDraft();
-      } else if (act === "clear-selection") {
-        clearSelection();
-      } else if (act === "tray-attach") {
-        void attachCardsToContext(Object.values(state.selected));
-      } else if (act === "tray-send") {
-        void sendCardsToChat(Object.values(state.selected));
-      } else if (act === "tray-copy-list") {
-        copyText(formatSelectionText(Object.values(state.selected)), "卡片清单");
-      } else if (act === "select-inbox") {
-        const items = (state.dashboard?.pulse?.inboxItems || []).map((it: any) => ({
-          id: it.cardId || it.inboxItemId,
-          title: it.title || "(无标题)",
-          objectType: it.objectType || "note",
-          tags: it.tags || [],
-        }));
-        selectMany(items, "Inbox 条目");
-      } else if (act === "select-todo") {
-        selectMany(state.dashboard?.pulse?.todoCards || [], "待办卡片");
-      } else if (act === "select-untagged") {
-        selectMany((state.dashboard?.audit?.untaggedNotes || []).slice(0, 20), "未打标笔记");
-      } else if (act === "select-recall-all") {
-        const all = (state.recallResult?.buckets || []).flatMap((b: any) => b.items || []);
-        selectMany(all, "检索结果");
-      } else if (act === "select-view-items") {
-        selectMany(state.viewResult?.items || [], "视图结果");
-      } else if (act === "drawer-toggle-select" && state.drawerCard) {
-        toggleSelect({
-          id: state.drawerCard.id,
-          title: state.drawerCard.title,
-          objectType: state.drawerCard.objectType,
-          tags: state.drawerCard.tags || [],
-        });
       } else if (act === "drawer-copy-mention" && state.drawerCard) {
         copyText(state.drawerCard.mention || state.drawerCard.id, "卡片 @mention");
       } else if (act === "drawer-copy-id" && state.drawerCard) {
         copyText(state.drawerCard.id, "卡片 ID");
       } else if (act === "drawer-attach" && state.drawerCard) {
-        void attachCardsToContext([
-          {
-            id: state.drawerCard.id,
-            title: state.drawerCard.title,
-            objectType: state.drawerCard.objectType,
-            tags: state.drawerCard.tags || [],
-          },
-        ]);
+        void attachCardToContext({
+          id: state.drawerCard.id,
+          title: state.drawerCard.title,
+          objectType: state.drawerCard.objectType,
+          tags: state.drawerCard.tags || [],
+        });
       }
     });
   });
 }
 
 // Register MCP App lifecycle handlers before connect()
-app.ontoolinput = ({ arguments: args }: any) => {
-  if (args?.tab && ["radar", "pulse", "audit", "recall", "views"].includes(args.tab)) {
-    state.activeTab = args.tab;
-  }
-  if (args?.query) {
-    state.recallQuery = String(args.query);
-  }
-};
+app.ontoolinput = () => {};
 
 app.ontoolresult = (result: any) => {
   if (result?.structuredContent) {

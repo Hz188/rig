@@ -1,8 +1,8 @@
 {
   "name": "heptabase-lens",
   "displayName": "Heptabase 研学台",
-  "description": "只读 Heptabase 个人研学工作台 MCP App：聚合每日雷达并支持一键送 NotebookLM 粗学与深度带学精学，同时提供卡片 Markdown 精排阅读、脉搏与待办、Tag-First 资产巡检与定制 Saved Views。",
-  "version": "0.3.0",
+  "description": "极简只读 Heptabase 每日雷达研学台 MCP App：聚合近期 Journal 雷达情报，一键发起 NotebookLM 多模态粗学与深度带学精学，并支持关联旧卡的 Markdown 精排阅读。",
+  "version": "0.4.0",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打开 Heptabase 研学台，查看最近的每日雷达",
