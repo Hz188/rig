@@ -41,6 +41,27 @@ def get_html_path() -> Path:
     return Path(env_html).expanduser() if env_html else DEFAULT_HTML_PATH
 
 
+def summarize_radar_text(radar: Dict[str, Any], status_filter: str = "", tier_filter: str = "") -> str:
+    items = radar.get("items") or []
+    if status_filter:
+        items = [it for it in items if it.get("status") == status_filter]
+    if tier_filter:
+        items = [it for it in items if it.get("tier") == tier_filter]
+    c = radar.get("counts") or {}
+    lines = [
+        f"每日雷达情报聚合（近 {radar.get('lookbackDays', 30)} 天，共 {c.get('total', 0)} 条："
+        f"未读 {c.get('unread', 0)} / 带学中 {c.get('learning', 0)} / 已沉淀 {c.get('done', 0)}）"
+    ]
+    for it in items[:20]:
+        rel = f" · 关联旧卡 {len(it.get('relatedCards') or [])} 张" if it.get("relatedCards") else ""
+        lines.append(
+            f"- [{it['date']}][{it['status']}][{it['tierLabel']}] {it['title']} ({it['url']}){rel}"
+        )
+        if it.get("highlight"):
+            lines.append(f"  亮点: {it['highlight'][:220]}")
+    return "\n".join(lines)
+
+
 def summarize_pulse_text(payload: Dict[str, Any]) -> str:
     p = payload["pulse"]
     a = payload["audit"]
@@ -115,13 +136,35 @@ def summarize_saved_view_text(res: Dict[str, Any]) -> str:
 def tool_open_lens(args: Dict[str, Any]) -> Dict[str, Any]:
     force = bool(args.get("refresh", False))
     payload = engine.build_dashboard_payload(force_refresh=force)
-    initial_tab = args.get("tab") or "pulse"
+    initial_tab = args.get("tab") or "radar"
     initial_query = args.get("query") or ""
     payload["initialTab"] = initial_tab
     payload["initialQuery"] = initial_query
     return {
-        "content": [{"type": "text", "text": summarize_pulse_text(payload)}],
+        "content": [{"type": "text", "text": summarize_radar_text(payload["radar"]) + "\n\n" + summarize_pulse_text(payload)}],
         "structuredContent": payload,
+    }
+
+
+def tool_lens_radar(args: Dict[str, Any]) -> Dict[str, Any]:
+    force = bool(args.get("refresh", False))
+    status_filter = str(args.get("status") or "").strip()
+    tier_filter = str(args.get("tier") or "").strip()
+    payload = engine.build_dashboard_payload(force_refresh=force)
+    radar = payload["radar"]
+    items = radar.get("items") or []
+    if status_filter:
+        items = [it for it in items if it.get("status") == status_filter]
+    if tier_filter:
+        items = [it for it in items if it.get("tier") == tier_filter]
+    return {
+        "content": [{"type": "text", "text": summarize_radar_text(radar, status_filter, tier_filter)}],
+        "structuredContent": {
+            "syncedAt": payload["syncedAt"],
+            "counts": radar["counts"],
+            "lookbackDays": radar["lookbackDays"],
+            "items": items,
+        },
     }
 
 
@@ -240,6 +283,43 @@ def tool_app_save_config(args: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def tool_app_set_radar_status(args: Dict[str, Any]) -> Dict[str, Any]:
+    item_id = str(args.get("item_id") or "").strip()
+    status = str(args.get("status") or "").strip()
+    note = args.get("note")
+    if not item_id or not status:
+        raise ValueError("缺少 item_id 或 status")
+    entry = engine.set_radar_status(item_id=item_id, status=status, note=note)
+    payload = engine.build_dashboard_payload(force_refresh=False)
+    return {
+        "content": [{"type": "text", "text": status}],
+        "structuredContent": {
+            "entry": entry,
+            "dashboard": payload,
+        },
+    }
+
+
+def tool_app_fetch_radar_preview(args: Dict[str, Any]) -> Dict[str, Any]:
+    url = str(args.get("url") or "").strip()
+    arxiv_id = args.get("arxiv_id") or None
+    force = bool(args.get("refresh", False))
+    preview = engine.fetch_radar_preview(url=url, arxiv_id=arxiv_id, force_refresh=force)
+    return {
+        "content": [{"type": "text", "text": preview.get("sourceMethod", "ok")}],
+        "structuredContent": preview,
+    }
+
+
+def tool_app_radar_related(args: Dict[str, Any]) -> Dict[str, Any]:
+    query = str(args.get("query") or "").strip()
+    res = engine.recall_context(query=query, mode="hybrid", limit=12)
+    return {
+        "content": [{"type": "text", "text": f"found {res['totalMatches']}"}],
+        "structuredContent": res,
+    }
+
+
 TOOLS_SPEC: List[Dict[str, Any]] = [
     {
         "name": "open_lens",
@@ -250,8 +330,8 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "properties": {
                 "tab": {
                     "type": "string",
-                    "enum": ["pulse", "audit", "recall", "views"],
-                    "description": "可选，初始打开的标签页",
+                    "enum": ["radar", "pulse", "audit", "recall", "views"],
+                    "description": "可选，初始打开的标签页（默认 radar）",
                 },
                 "query": {
                     "type": "string",
@@ -272,6 +352,28 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                     {"type": "global", "title": "卡片库透视"},
                 ]
             },
+        },
+    },
+    {
+        "name": "lens_radar",
+        "title": "Heptabase 每日雷达情报",
+        "description": "只读解析近期 Heptabase Journal 中的每日雷达小节，返回所有精选论文/工程博客条目、亮点、URL、本机学习状态（未读/带学中/已沉淀/跳过）以及卡片库关联旧卡。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": ["unread", "learning", "done", "skipped"],
+                    "description": "可选，按学习状态筛选",
+                },
+                "tier": {
+                    "type": "string",
+                    "enum": ["deep", "skim"],
+                    "description": "可选，按档位筛选（deep=值得深度带学，skim=顺手了解）",
+                },
+                "refresh": {"type": "boolean", "description": "是否先强制刷新快照"},
+            },
+            "additionalProperties": False,
         },
     },
     {
@@ -431,10 +533,57 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
         },
         "_meta": {"ui": {"visibility": ["app"]}},
     },
+    {
+        "name": "app_set_radar_status",
+        "title": "UI Update Radar Learning Status",
+        "description": "Update local learning status for a radar entry without modifying Heptabase.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "item_id": {"type": "string"},
+                "status": {"type": "string", "enum": ["unread", "learning", "done", "skipped"]},
+                "note": {"type": "string"},
+            },
+            "required": ["item_id", "status"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_fetch_radar_preview",
+        "title": "UI Fetch Radar Source Preview",
+        "description": "Fetch clean arXiv abstract or firecrawl-local Markdown preview for a radar URL.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string"},
+                "arxiv_id": {"type": "string"},
+                "refresh": {"type": "boolean"},
+            },
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_radar_related",
+        "title": "UI Deep Search Related Cards for Radar",
+        "description": "Run hybrid recall on a radar topic to discover related historical cards.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
 
 TOOL_HANDLERS = {
     "open_lens": tool_open_lens,
+    "lens_radar": tool_lens_radar,
     "lens_pulse": tool_lens_pulse,
     "lens_audit": tool_lens_audit,
     "lens_recall": tool_lens_recall,
@@ -445,6 +594,9 @@ TOOL_HANDLERS = {
     "app_scan_orphans": tool_app_scan_orphans,
     "app_run_saved_view": tool_lens_saved_view,
     "app_save_config": tool_app_save_config,
+    "app_set_radar_status": tool_app_set_radar_status,
+    "app_fetch_radar_preview": tool_app_fetch_radar_preview,
+    "app_radar_related": tool_app_radar_related,
 }
 
 

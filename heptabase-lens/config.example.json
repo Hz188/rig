@@ -1,6 +1,8 @@
 {
   "inbox_gc_days": 30,
   "recent_days": 14,
+  "radar_lookback_days": 30,
+  "radar_section_headings": ["每日 AI Infra 雷达", "每日雷达", "Daily Radar"],
   "whiteboard_cluster_threshold": 5,
   "todo_tag_keywords": ["Todo", "待办"],
   "exclude_archive_groups": ["Archive", "归档"],

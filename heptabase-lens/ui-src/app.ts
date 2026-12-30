@@ -4,7 +4,8 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
-type TabId = "pulse" | "audit" | "recall" | "views";
+type TabId = "radar" | "pulse" | "audit" | "recall" | "views";
+type RadarStatus = "unread" | "learning" | "done" | "skipped";
 
 interface SelectedCard {
   id: string;
@@ -23,6 +24,17 @@ interface State {
   // Capabilities
   canAttachContext: boolean;
   canSendMessage: boolean;
+  canOpenLinks: boolean;
+  // Radar state
+  radarStatusFilter: "all" | RadarStatus;
+  radarTierFilter: "all" | "deep" | "skim";
+  radarSearch: string;
+  radarDrawerId: string | null;
+  radarPreviewLoading: boolean;
+  radarPreviews: Record<string, any>;
+  radarDeepRelatedLoading: boolean;
+  radarDeepRelated: Record<string, any[]>;
+  radarSelectedRelated: Record<string, Record<string, SelectedCard>>;
   // Recall state
   recallQuery: string;
   recallMode: "hybrid" | "keyword" | "semantic";
@@ -52,13 +64,23 @@ interface State {
 
 const state: State = {
   dashboard: null,
-  activeTab: "pulse",
+  activeTab: "radar",
   loading: true,
   refreshing: false,
   error: null,
   toast: null,
   canAttachContext: false,
   canSendMessage: false,
+  canOpenLinks: false,
+  radarStatusFilter: "all",
+  radarTierFilter: "all",
+  radarSearch: "",
+  radarDrawerId: null,
+  radarPreviewLoading: false,
+  radarPreviews: {},
+  radarDeepRelatedLoading: false,
+  radarDeepRelated: {},
+  radarSelectedRelated: {},
   recallQuery: "",
   recallMode: "hybrid",
   recallLoading: false,
@@ -133,6 +155,19 @@ function typeLabel(t?: string): string {
   return map[t || "note"] || t || "卡片";
 }
 
+function statusMeta(st: string): { label: string; cls: string } {
+  switch (st) {
+    case "learning":
+      return { label: "带学中", cls: "accent" };
+    case "done":
+      return { label: "已沉淀", cls: "ok" };
+    case "skipped":
+      return { label: "已跳过", cls: "" };
+    default:
+      return { label: "未读", cls: "warn" };
+  }
+}
+
 function copyText(text: string, label: string) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard
@@ -160,7 +195,7 @@ function fallbackCopy(text: string, label: string) {
   document.body.removeChild(ta);
 }
 
-const app = new App({ name: "Heptabase Lens", version: "0.1.0" }, {});
+const app = new App({ name: "Heptabase Lens", version: "0.2.0" }, {});
 
 async function callAppTool(name: string, args: Record<string, any> = {}): Promise<any> {
   const res: any = await app.callServerTool({ name, arguments: args });
@@ -171,12 +206,18 @@ async function callAppTool(name: string, args: Record<string, any> = {}): Promis
   return res?.structuredContent ?? null;
 }
 
+function getRadarItemById(itemId: string | null): any | null {
+  if (!itemId) return null;
+  const items = state.dashboard?.radar?.items || [];
+  return items.find((x: any) => x.id === itemId) || null;
+}
+
 function applyDashboard(payload: any) {
   if (!payload) return;
   state.dashboard = payload;
   state.loading = false;
   state.error = null;
-  if (payload.initialTab && ["pulse", "audit", "recall", "views"].includes(payload.initialTab)) {
+  if (payload.initialTab && ["radar", "pulse", "audit", "recall", "views"].includes(payload.initialTab)) {
     state.activeTab = payload.initialTab;
   }
   const views = payload.savedViews || [];
@@ -200,7 +241,9 @@ async function loadDashboard(refresh = false) {
     const data = await callAppTool("app_get_dashboard", { refresh });
     applyDashboard(data);
     if (refresh) {
-      showToast(`快照已更新（${data?.audit?.totalCards ?? 0} 张卡片）`);
+      showToast(
+        `快照已更新（雷达 ${data?.radar?.counts?.total ?? 0} 条 · 卡片 ${data?.audit?.totalCards ?? 0} 张）`
+      );
       if (state.activeTab === "views" && state.activeViewId) {
         void loadSavedView(state.activeViewId);
       }
@@ -212,6 +255,197 @@ async function loadDashboard(refresh = false) {
     state.refreshing = false;
     render();
   }
+}
+
+async function updateRadarStatus(itemId: string, status: RadarStatus) {
+  try {
+    const res = await callAppTool("app_set_radar_status", { item_id: itemId, status });
+    if (res?.dashboard) {
+      state.dashboard = res.dashboard;
+    }
+    showToast(`已标记为「${statusMeta(status).label}」`);
+    render();
+  } catch (err: any) {
+    showToast(`状态更新失败: ${err?.message || err}`);
+  }
+}
+
+async function fetchRadarPreview(item: any, refresh = false) {
+  if (!item?.url) return;
+  state.radarPreviewLoading = true;
+  render();
+  try {
+    const res = await callAppTool("app_fetch_radar_preview", {
+      url: item.url,
+      arxiv_id: item.arxivId || undefined,
+      refresh,
+    });
+    state.radarPreviews[item.id] = res;
+  } catch (err: any) {
+    state.radarPreviews[item.id] = {
+      sourceMethod: "error",
+      error: err?.message || String(err),
+      excerpt: "",
+    };
+  } finally {
+    state.radarPreviewLoading = false;
+    render();
+  }
+}
+
+function buildRadarSearchKeyword(item: any): string {
+  const title = String(item?.title || "");
+  if (title.includes(":")) {
+    const head = title.split(":", 1)[0].trim();
+    if (head.length >= 3 && head.length <= 32) return head;
+  }
+  const tokens = title.match(/[A-Za-z][A-Za-z0-9+-]{2,20}/g) || [];
+  return tokens.slice(0, 3).join(" ") || title.slice(0, 24);
+}
+
+async function runRadarDeepRelated(item: any) {
+  const q = buildRadarSearchKeyword(item);
+  state.radarDeepRelatedLoading = true;
+  render();
+  try {
+    const res = await callAppTool("app_radar_related", { query: q });
+    const flat = (res?.buckets || []).flatMap((b: any) =>
+      (b.items || []).map((it: any) => ({
+        ...it,
+        bucketLabel: b.label,
+      }))
+    );
+    state.radarDeepRelated[item.id] = flat;
+    showToast(`深搜「${q}」命中 ${flat.length} 张关联旧卡`);
+  } catch (err: any) {
+    showToast(`关联旧卡深搜失败: ${err?.message || err}`);
+  } finally {
+    state.radarDeepRelatedLoading = false;
+    render();
+  }
+}
+
+function openRadarDrawer(itemId: string) {
+  state.radarDrawerId = itemId;
+  const item = getRadarItemById(itemId);
+  if (item && !state.radarSelectedRelated[itemId]) {
+    // Pre-select up to 2 auto-matched related cards for convenient "以新带旧"
+    const initSel: Record<string, SelectedCard> = {};
+    for (const rc of (item.relatedCards || []).slice(0, 2)) {
+      initSel[rc.id] = {
+        id: rc.id,
+        title: rc.title,
+        objectType: rc.objectType || "note",
+        tags: rc.tags || [],
+      };
+    }
+    state.radarSelectedRelated[itemId] = initSel;
+  }
+  render();
+  if (item && !state.radarPreviews[itemId]) {
+    void fetchRadarPreview(item, false);
+  }
+}
+
+function buildDeepLearnPrompt(item: any): string {
+  const relMap = state.radarSelectedRelated[item.id] || {};
+  const chosenRelated = Object.values(relMap);
+  const preview = state.radarPreviews[item.id];
+  const lines: string[] = [
+    `请对我每日雷达中的这篇资料启动「深度带学」（严格遵循 deep-learn-workflow）：`,
+    ``,
+    `- 标题：${item.title}`,
+    `- 链接：${item.url}`,
+    `- 来源：${item.source}（雷达日期：${item.date}｜${item.tierLabel}）`,
+  ];
+  if (item.highlight) {
+    lines.push(`- 雷达亮点：${item.highlight}`);
+  }
+  if (preview?.excerpt && preview.sourceMethod !== "error") {
+    lines.push(`- 已拉取摘要片段（${preview.sourceMethod}）：${String(preview.excerpt).slice(0, 700)}`);
+  }
+  if (chosenRelated.length > 0) {
+    lines.push(``);
+    lines.push(`我卡片库里可能相关的旧卡（请做以新带旧的类比与 SSOT 对照）：`);
+    chosenRelated.forEach((c, idx) => {
+      lines.push(`  ${idx + 1}. ${c.title} (id: ${c.id})`);
+    });
+  }
+  lines.push(``);
+  lines.push(`执行要求：`);
+  lines.push(`1. 先用 firecrawl-local 或原文拉取核心机制与关键实验数据（避免只靠摘要空谈）。`);
+  lines.push(`2. 先给出 3–5 个核心模块的带学路线图，然后只讲【模块 1】：按「核心死结 Why → 物理心智模型 → 关键公式/机制变量拆解 → 具体数字算例 + 一句话 Punchline」讲透，讲完停下来等我提问或确认。`);
+  lines.push(`3. 在我明确确认听懂之前，不要提前写入或创建任何 Heptabase 卡片。`);
+  return lines.join("\n");
+}
+
+async function launchDeepLearn(item: any) {
+  const prompt = buildDeepLearnPrompt(item);
+  // Automatically mark as learning locally
+  if (item.status === "unread") {
+    void updateRadarStatus(item.id, "learning");
+  }
+  if (state.canSendMessage) {
+    try {
+      await app.sendMessage({
+        role: "user",
+        content: [{ type: "text", text: prompt }],
+      });
+      showToast("已将深度带学指令发给当前对话");
+      return;
+    } catch (err: any) {
+      showToast(`直发失败，已改为复制指令: ${err?.message || err}`);
+    }
+  }
+  copyText(prompt, "深度带学指令（粘贴到对话即可开讲）");
+}
+
+async function attachRadarToContext(item: any) {
+  if (!state.canAttachContext) return;
+  const preview = state.radarPreviews[item.id];
+  const relCards = Object.values(state.radarSelectedRelated[item.id] || {});
+  const textParts = [
+    `每日雷达条目：${item.title}`,
+    `URL: ${item.url}`,
+    `日期: ${item.date} | 来源: ${item.source} | ${item.tierLabel}`,
+    item.highlight ? `亮点: ${item.highlight}` : "",
+    preview?.excerpt ? `原文速览:\n${String(preview.excerpt).slice(0, 1800)}` : "",
+    relCards.length
+      ? `关联旧卡:\n` + relCards.map((c) => `- ${c.title} (${c.id})`).join("\n")
+      : "",
+  ].filter(Boolean);
+  try {
+    await app.updateModelContext({
+      content: [
+        {
+          type: "text" as const,
+          text: textParts.join("\n\n"),
+          _meta: {
+            "com.google.antigravity/ui": {
+              label: `雷达: ${item.title.slice(0, 26)}`,
+              description: `${item.date} · ${item.source}`,
+            },
+          },
+        } as any,
+      ],
+    });
+    showToast("已将该雷达条目附为下条消息上下文");
+  } catch (err: any) {
+    showToast(`附加失败: ${err?.message || err}`);
+  }
+}
+
+async function openExternalUrl(url: string) {
+  if (!url) return;
+  if (state.canOpenLinks) {
+    try {
+      await app.openLink({ url });
+      return;
+    } catch {
+      // fallback below
+    }
+  }
+  copyText(url, "原文链接");
 }
 
 async function runRecall(queryInput?: string) {
@@ -441,6 +675,287 @@ function renderCardRow(item: {
   `;
 }
 
+function renderRadarTab(d: any): string {
+  const r = d.radar || { counts: {}, items: [], lookbackDays: 30 };
+  const c = r.counts || {};
+  const allItems: any[] = r.items || [];
+  const q = state.radarSearch.trim().toLowerCase();
+
+  const filtered = allItems.filter((it) => {
+    if (state.radarStatusFilter !== "all" && it.status !== state.radarStatusFilter) return false;
+    if (state.radarTierFilter !== "all" && it.tier !== state.radarTierFilter) return false;
+    if (q) {
+      const hay = `${it.title} ${it.highlight} ${it.source} ${it.date}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  // Group by date
+  const byDate: Record<string, any[]> = {};
+  const dates: string[] = [];
+  for (const it of filtered) {
+    if (!byDate[it.date]) {
+      byDate[it.date] = [];
+      dates.push(it.date);
+    }
+    byDate[it.date].push(it);
+  }
+
+  const listHtml =
+    dates.length > 0
+      ? dates
+          .map((dt) => {
+            const cardsHtml = byDate[dt]
+              .map((it) => {
+                const sm = statusMeta(it.status);
+                const relCount = (it.relatedCards || []).length;
+                const cardCls =
+                  it.status === "done" ? "is-done" : it.status === "skipped" ? "is-skipped" : "";
+                return `
+                  <div class="radar-card ${cardCls}">
+                    <div class="radar-top">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span class="pill ${it.tier === "deep" ? "danger" : ""}">${esc(it.tierLabel)}</span>
+                        <span class="pill accent">${esc(it.source)}</span>
+                        <span class="pill ${sm.cls}">${esc(sm.label)}</span>
+                        ${
+                          relCount > 0
+                            ? `<span class="pill ok">库内关联 ${relCount} 张旧卡</span>`
+                            : ""
+                        }
+                      </div>
+                      <span class="panel-sub">${esc(it.arxivId ? `arXiv:${it.arxivId}` : it.date)}</span>
+                    </div>
+                    <div class="radar-title" data-open-radar="${esc(it.id)}">${esc(it.title)}</div>
+                    ${it.highlight ? `<div class="radar-hl">${esc(it.highlight)}</div>` : ""}
+                    <div class="radar-actions">
+                      <div class="radar-btns">
+                        <button class="primary" data-deep-learn="${esc(it.id)}">
+                          ${state.canSendMessage ? "🚀 发起深度带学" : "📋 复制深度带学指令"}
+                        </button>
+                        <button data-open-radar="${esc(it.id)}">速览与旧卡</button>
+                        <button class="ghost" data-open-url="${esc(it.url)}">原文 ↗</button>
+                      </div>
+                      <div class="status-seg">
+                        <button class="${it.status === "unread" ? "active" : ""}" data-radar-status="${esc(it.id)}" data-status-val="unread">未读</button>
+                        <button class="${it.status === "learning" ? "active" : ""}" data-radar-status="${esc(it.id)}" data-status-val="learning">带学中</button>
+                        <button class="${it.status === "done" ? "active" : ""}" data-radar-status="${esc(it.id)}" data-status-val="done">已沉淀</button>
+                        <button class="${it.status === "skipped" ? "active" : ""}" data-radar-status="${esc(it.id)}" data-status-val="skipped">跳过</button>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("");
+            return `<div class="date-divider">${esc(dt)} · ${byDate[dt].length} 条</div>${cardsHtml}`;
+          })
+          .join("")
+      : `<div class="empty">
+          ${
+            allItems.length === 0
+              ? `近 ${r.lookbackDays} 天 Journal 中未解析到雷达小节（匹配标题：${esc((r.headings || []).join(" / "))}），可点击右上角「刷新快照」重新扫描。`
+              : `当前筛选条件下无匹配雷达条目`
+          }
+        </div>`;
+
+  return `
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">近 ${r.lookbackDays} 天雷达情报</div>
+        <div class="kpi-val accent">${c.total ?? 0}</div>
+        <div class="kpi-sub">🔥深度带学 ${c.deep ?? 0} · 👀顺手了解 ${c.skim ?? 0}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">待学（未读）</div>
+        <div class="kpi-val ${(c.unread ?? 0) > 0 ? "warn" : ""}">${c.unread ?? 0}</div>
+        <div class="kpi-sub">等待挑选进入深度带学</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">带学中</div>
+        <div class="kpi-val accent">${c.learning ?? 0}</div>
+        <div class="kpi-sub">已发起深度带学尚未闭环</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">已沉淀</div>
+        <div class="kpi-val">${c.done ?? 0}</div>
+        <div class="kpi-sub">仅本机状态记录，不改写 Journal</div>
+      </div>
+    </div>
+
+    <div class="panel" style="padding:10px 12px;">
+      <div class="radar-filters" style="margin-bottom:0;">
+        <div class="filter-pills">
+          <button class="fpill ${state.radarStatusFilter === "all" ? "active" : ""}" data-rfilter-status="all">全部 (${c.total ?? 0})</button>
+          <button class="fpill ${state.radarStatusFilter === "unread" ? "active" : ""}" data-rfilter-status="unread">未读 (${c.unread ?? 0})</button>
+          <button class="fpill ${state.radarStatusFilter === "learning" ? "active" : ""}" data-rfilter-status="learning">带学中 (${c.learning ?? 0})</button>
+          <button class="fpill ${state.radarStatusFilter === "done" ? "active" : ""}" data-rfilter-status="done">已沉淀 (${c.done ?? 0})</button>
+          <button class="fpill ${state.radarStatusFilter === "skipped" ? "active" : ""}" data-rfilter-status="skipped">跳过 (${c.skipped ?? 0})</button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <div class="mode-group">
+            <button class="mode-btn ${state.radarTierFilter === "all" ? "active" : ""}" data-rfilter-tier="all">全部档位</button>
+            <button class="mode-btn ${state.radarTierFilter === "deep" ? "active" : ""}" data-rfilter-tier="deep">🔥 深度</button>
+            <button class="mode-btn ${state.radarTierFilter === "skim" ? "active" : ""}" data-rfilter-tier="skim">👀 顺手</button>
+          </div>
+          <input type="text" id="radar-search-input" placeholder="过滤标题/亮点..." value="${esc(state.radarSearch)}" style="width:165px;padding:4px 8px;" />
+        </div>
+      </div>
+    </div>
+
+    ${listHtml}
+  `;
+}
+
+function renderRadarDrawer(): string {
+  const item = getRadarItemById(state.radarDrawerId);
+  if (!item) return "";
+  const preview = state.radarPreviews[item.id];
+  const deepRel = state.radarDeepRelated[item.id];
+  const relMap = state.radarSelectedRelated[item.id] || {};
+  const combinedRel: any[] = [];
+  const seenRel = new Set<string>();
+  for (const rc of [...(item.relatedCards || []), ...(deepRel || [])]) {
+    if (!seenRel.has(rc.id)) {
+      seenRel.add(rc.id);
+      combinedRel.push(rc);
+    }
+  }
+  const selectedRelCount = Object.keys(relMap).length;
+
+  let previewBody = `<div class="empty">点击「拉取速览」获取 arXiv 摘要或 firecrawl-local 原文 Markdown</div>`;
+  if (state.radarPreviewLoading && !preview) {
+    previewBody = `<div class="empty">正在本地拉取原文/摘要速览...</div>`;
+  } else if (preview) {
+    if (preview.error) {
+      previewBody = `<div class="banner" style="border-radius:6px;">${esc(preview.error)}</div>`;
+    } else {
+      const metaBits = [
+        preview.sourceMethod ? `<span class="pill accent">${esc(preview.sourceMethod)}</span>` : "",
+        preview.published ? `<span class="pill">发布 ${esc(preview.published)}</span>` : "",
+        preview.fromCache ? `<span class="pill">已缓存</span>` : "",
+        preview.truncated ? `<span class="pill">已截断前 4500 字</span>` : "",
+      ].join(" ");
+      const authorsLine =
+        preview.authors && preview.authors.length > 0
+          ? `<div class="panel-sub" style="margin-bottom:6px;">作者：${esc(preview.authors.join(", "))}</div>`
+          : "";
+      const commentLine = preview.comment
+        ? `<div class="panel-sub" style="margin-bottom:6px;">备注：${esc(preview.comment)}</div>`
+        : "";
+      previewBody = `
+        <div style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap;">${metaBits}</div>
+        ${authorsLine}
+        ${commentLine}
+        <div class="prose" style="max-height:280px;">${esc(preview.excerpt || "(暂无正文片段)")}</div>
+      `;
+    }
+  }
+
+  const relListHtml =
+    combinedRel.length > 0
+      ? combinedRel
+          .map((rc) => {
+            const isChecked = Boolean(relMap[rc.id]);
+            const encoded = esc(
+              JSON.stringify({
+                itemId: item.id,
+                card: { id: rc.id, title: rc.title, objectType: rc.objectType || "note", tags: rc.tags || [] },
+              })
+            );
+            return `
+              <div class="card-row ${isChecked ? "selected" : ""}">
+                <input type="checkbox" class="card-check" data-radar-rel-toggle="${encoded}" ${isChecked ? "checked" : ""} />
+                <div class="card-body" data-open-card="${esc(rc.id)}" data-open-type="${esc(rc.objectType || "note")}">
+                  <div class="card-title">${esc(rc.title)}</div>
+                  <div class="card-meta">
+                    ${rc.bucketLabel ? `<span class="pill accent">${esc(rc.bucketLabel)}</span>` : ""}
+                    ${rc.matchReason ? `<span class="pill ok">命中: ${esc(rc.matchReason)}</span>` : ""}
+                    ${(rc.tags || []).slice(0, 3).map((t: string) => `<span class="pill">${esc(t)}</span>`).join("")}
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="panel-sub">暂未自动命中标题相似旧卡，可点右上角「深搜卡片库」用语义+关键词挖掘关联旧卡。</div>`;
+
+  return `
+    <div class="overlay" data-action="close-radar-drawer">
+      <div class="drawer" data-stop-prop="1">
+        <div class="drawer-head">
+          <div style="min-width:0;">
+            <div class="brand-title" style="word-break:break-word;">${esc(item.title)}</div>
+            <div class="card-meta" style="margin-top:6px;">
+              <span class="pill ${item.tier === "deep" ? "danger" : ""}">${esc(item.tierLabel)}</span>
+              <span class="pill accent">${esc(item.source)}</span>
+              <span class="pill">${esc(item.date)}</span>
+              <button class="ghost sm" data-open-url="${esc(item.url)}">打开原文 ↗</button>
+            </div>
+          </div>
+          <button class="ghost sm" data-action="close-radar-drawer">✕</button>
+        </div>
+
+        <div class="drawer-body">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+            <span class="panel-sub">本机学习状态（不改动 Heptabase Journal）</span>
+            <div class="status-seg">
+              <button class="${item.status === "unread" ? "active" : ""}" data-radar-status="${esc(item.id)}" data-status-val="unread">未读</button>
+              <button class="${item.status === "learning" ? "active" : ""}" data-radar-status="${esc(item.id)}" data-status-val="learning">带学中</button>
+              <button class="${item.status === "done" ? "active" : ""}" data-radar-status="${esc(item.id)}" data-status-val="done">已沉淀</button>
+              <button class="${item.status === "skipped" ? "active" : ""}" data-radar-status="${esc(item.id)}" data-status-val="skipped">跳过</button>
+            </div>
+          </div>
+
+          ${
+            item.highlight
+              ? `<div class="panel">
+                  <div class="panel-head"><div class="panel-title">雷达亮点</div></div>
+                  <div class="radar-hl" style="margin-bottom:0;">${esc(item.highlight)}</div>
+                </div>`
+              : ""
+          }
+
+          <div class="panel">
+            <div class="panel-head">
+              <div class="panel-title">原文 / arXiv 速览</div>
+              <button class="sm" data-action="refresh-radar-preview" ${state.radarPreviewLoading ? "disabled" : ""}>
+                ${state.radarPreviewLoading ? "拉取中..." : "↻ 重新拉取"}
+              </button>
+            </div>
+            ${previewBody}
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div class="panel-title">卡片库关联旧卡 · 以新带旧 <span class="pill accent">已勾选 ${selectedRelCount}</span></div>
+              <button class="sm" data-action="radar-deep-related" ${state.radarDeepRelatedLoading ? "disabled" : ""}>
+                ${state.radarDeepRelatedLoading ? "深搜中..." : "🔍 深搜卡片库"}
+              </button>
+            </div>
+            <div class="panel-sub" style="margin-bottom:8px;">勾选的旧卡会自动带入深度带学提示词，让 Agent 做类比与 SSOT 查重；点标题可先预览旧卡。</div>
+            <div class="item-list">${relListHtml}</div>
+          </div>
+        </div>
+
+        <div class="drawer-foot">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button data-action="copy-deep-learn">复制带学指令</button>
+            ${
+              state.canAttachContext
+                ? `<button data-action="attach-radar">附为对话上下文</button>`
+                : `<span class="panel-sub">在对话右侧栏打开可一键直发</span>`
+            }
+          </div>
+          <button class="primary" data-deep-learn="${esc(item.id)}">
+            ${state.canSendMessage ? "🚀 发起深度带学（直发对话）" : "📋 复制深度带学指令"}
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderPulseTab(d: any): string {
   const p = d.pulse;
   const a = d.audit;
@@ -508,9 +1023,7 @@ function renderPulseTab(d: any): string {
               title: c.title,
               objectType: c.objectType,
               tags: c.tags,
-              metaPills: [
-                `<span class="pill">${esc(fmtDateShort(c.lastEditedTime))}</span>`,
-              ],
+              metaPills: [`<span class="pill">${esc(fmtDateShort(c.lastEditedTime))}</span>`],
             })
           )
           .join("")
@@ -570,11 +1083,7 @@ function renderPulseTab(d: any): string {
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">Inbox 雷达 <span class="pill ${p.inboxStaleCount > 0 ? "danger" : ""}">${p.inboxTotal}</span></div>
-          ${
-            p.inboxItems.length > 0
-              ? `<button class="sm" data-action="select-inbox">全选 Inbox</button>`
-              : ""
-          }
+          ${p.inboxItems.length > 0 ? `<button class="sm" data-action="select-inbox">全选 Inbox</button>` : ""}
         </div>
         <div class="item-list">${inboxHtml}</div>
       </div>
@@ -742,11 +1251,7 @@ function renderAuditTab(d: any): string {
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">未打标普通笔记 <span class="pill ${a.untaggedCount > 0 ? "warn" : "ok"}">${a.untaggedCount}</span></div>
-          ${
-            a.untaggedCount > 0
-              ? `<button class="sm" data-action="select-untagged">全选前 20 张</button>`
-              : ""
-          }
+          ${a.untaggedCount > 0 ? `<button class="sm" data-action="select-untagged">全选前 20 张</button>` : ""}
         </div>
         <div class="item-list">${untaggedHtml}</div>
       </div>
@@ -912,7 +1417,7 @@ function renderDrawer(): string {
   if (!state.drawerOpen) return "";
   if (state.drawerLoading) {
     return `
-      <div class="overlay" data-action="close-drawer">
+      <div class="overlay" style="z-index:45;" data-action="close-drawer">
         <div class="drawer" data-stop-prop="1">
           <div class="drawer-head">
             <div class="brand-title">正在读取卡片正文、高亮与反链...</div>
@@ -944,7 +1449,7 @@ function renderDrawer(): string {
       : `<div class="panel-sub">当前卡片暂无反链（0 backlinks）</div>`;
 
   return `
-    <div class="overlay" data-action="close-drawer">
+    <div class="overlay" style="z-index:45;" data-action="close-drawer">
       <div class="drawer" data-stop-prop="1">
         <div class="drawer-head">
           <div style="min-width:0;">
@@ -994,11 +1499,7 @@ function renderDrawer(): string {
             <button data-action="drawer-copy-id">复制 ID</button>
           </div>
           <div style="display:flex;gap:6px;">
-            ${
-              state.canAttachContext
-                ? `<button class="primary" data-action="drawer-attach">附到当前对话</button>`
-                : ""
-            }
+            ${state.canAttachContext ? `<button class="primary" data-action="drawer-attach">附到当前对话</button>` : ""}
           </div>
         </div>
       </div>
@@ -1010,7 +1511,7 @@ function renderConfigModal(): string {
   if (!state.configOpen) return "";
   const cfgPath = state.dashboard?.configPath || "~/.config/heptabase-lens/config.json";
   return `
-    <div class="overlay" data-action="close-config">
+    <div class="overlay" style="z-index:50;" data-action="close-config">
       <div class="drawer" data-stop-prop="1">
         <div class="drawer-head">
           <div>
@@ -1023,7 +1524,7 @@ function renderConfigModal(): string {
           ${state.configError ? `<div class="banner" style="margin-bottom:10px;border-radius:6px;">${esc(state.configError)}</div>` : ""}
           <textarea class="code-editor" id="config-json-editor">${esc(state.configDraft)}</textarea>
           <div class="panel-sub" style="margin-top:8px;">
-            可自定义字段：<code>inbox_gc_days</code>、<code>recent_days</code>、<code>whiteboard_cluster_threshold</code>、<code>todo_tag_keywords</code>、<code>recall_buckets</code>、<code>saved_views</code>。
+            可自定义字段：<code>radar_lookback_days</code>、<code>radar_section_headings</code>、<code>inbox_gc_days</code>、<code>recent_days</code>、<code>whiteboard_cluster_threshold</code>、<code>recall_buckets</code>、<code>saved_views</code>。
           </div>
         </div>
         <div class="drawer-foot">
@@ -1047,16 +1548,8 @@ function renderTray(): string {
         <button class="ghost sm" data-action="clear-selection">清空</button>
       </div>
       <div class="tray-actions">
-        ${
-          state.canAttachContext
-            ? `<button class="primary" data-action="tray-attach">附为对话上下文</button>`
-            : ""
-        }
-        ${
-          state.canSendMessage
-            ? `<button data-action="tray-send">发给 Agent 处理</button>`
-            : ""
-        }
+        ${state.canAttachContext ? `<button class="primary" data-action="tray-attach">附为对话上下文</button>` : ""}
+        ${state.canSendMessage ? `<button data-action="tray-send">发给 Agent 处理</button>` : ""}
         <button data-action="tray-copy-list">复制卡片清单</button>
       </div>
     </div>
@@ -1084,11 +1577,13 @@ function render() {
 
   const d = state.dashboard;
   const staleCount = d?.pulse?.inboxStaleCount || 0;
+  const unreadRadar = d?.radar?.counts?.unread || 0;
   const dotCls = !d?.cliAvailable ? "err" : staleCount > 0 ? "warn" : "";
-  const surfaceHint = state.canAttachContext ? "会话侧栏 · 支持直传对话" : "全屏巡检 · 支持复制清单";
+  const surfaceHint = state.canSendMessage ? "会话侧栏 · 一键直发深度带学" : "全屏视图 · 一键复制带学指令";
 
   let tabContent = "";
-  if (state.activeTab === "pulse") tabContent = renderPulseTab(d);
+  if (state.activeTab === "radar") tabContent = renderRadarTab(d);
+  else if (state.activeTab === "pulse") tabContent = renderPulseTab(d);
   else if (state.activeTab === "audit") tabContent = renderAuditTab(d);
   else if (state.activeTab === "recall") tabContent = renderRecallTab(d);
   else tabContent = renderViewsTab(d);
@@ -1122,8 +1617,12 @@ function render() {
     }
 
     <div class="tabs">
+      <button class="tab-btn ${state.activeTab === "radar" ? "active" : ""}" data-tab="radar">
+        📡 每日雷达
+        ${unreadRadar > 0 ? `<span class="tab-badge alert">${unreadRadar} 未读</span>` : `<span class="tab-badge">${d?.radar?.counts?.total ?? 0}</span>`}
+      </button>
       <button class="tab-btn ${state.activeTab === "pulse" ? "active" : ""}" data-tab="pulse">
-        脉搏雷达
+        脉搏与待办
         ${staleCount > 0 ? `<span class="tab-badge alert">${staleCount} 超期</span>` : `<span class="tab-badge">${d?.pulse?.inboxTotal ?? 0}</span>`}
       </button>
       <button class="tab-btn ${state.activeTab === "audit" ? "active" : ""}" data-tab="audit">
@@ -1141,6 +1640,7 @@ function render() {
 
     <div class="main">${tabContent}</div>
     ${renderTray()}
+    ${renderRadarDrawer()}
     ${renderDrawer()}
     ${renderConfigModal()}
     ${state.toast ? `<div class="toast">${esc(state.toast)}</div>` : ""}
@@ -1165,6 +1665,84 @@ function bindEvents() {
     el.addEventListener("click", (ev) => ev.stopPropagation());
   });
 
+  // Radar events
+  document.querySelectorAll("[data-rfilter-status]").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.radarStatusFilter = ((el as HTMLElement).dataset.rfilterStatus as any) || "all";
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-rfilter-tier]").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.radarTierFilter = ((el as HTMLElement).dataset.rfilterTier as any) || "all";
+      render();
+    });
+  });
+
+  const radarSearch = document.getElementById("radar-search-input") as HTMLInputElement | null;
+  if (radarSearch) {
+    radarSearch.addEventListener("input", () => {
+      state.radarSearch = radarSearch.value;
+      render();
+      const again = document.getElementById("radar-search-input") as HTMLInputElement | null;
+      if (again) {
+        again.focus();
+        again.setSelectionRange(again.value.length, again.value.length);
+      }
+    });
+  }
+
+  document.querySelectorAll("[data-open-radar]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const id = (el as HTMLElement).dataset.openRadar || "";
+      if (id) openRadarDrawer(id);
+    });
+  });
+
+  document.querySelectorAll("[data-deep-learn]").forEach((el) => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const id = (el as HTMLElement).dataset.deepLearn || "";
+      const item = getRadarItemById(id);
+      if (item) void launchDeepLearn(item);
+    });
+  });
+
+  document.querySelectorAll("[data-open-url]").forEach((el) => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const url = (el as HTMLElement).dataset.openUrl || "";
+      if (url) void openExternalUrl(url);
+    });
+  });
+
+  document.querySelectorAll("[data-radar-status]").forEach((el) => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const id = (el as HTMLElement).dataset.radarStatus || "";
+      const val = ((el as HTMLElement).dataset.statusVal || "unread") as RadarStatus;
+      if (id) void updateRadarStatus(id, val);
+    });
+  });
+
+  document.querySelectorAll("[data-radar-rel-toggle]").forEach((el) => {
+    el.addEventListener("change", (ev) => {
+      ev.stopPropagation();
+      const raw = (el as HTMLElement).dataset.radarRelToggle;
+      if (!raw) return;
+      const { itemId, card } = JSON.parse(raw);
+      if (!state.radarSelectedRelated[itemId]) state.radarSelectedRelated[itemId] = {};
+      if (state.radarSelectedRelated[itemId][card.id]) {
+        delete state.radarSelectedRelated[itemId][card.id];
+      } else {
+        state.radarSelectedRelated[itemId][card.id] = card;
+      }
+      render();
+    });
+  });
+
+  // General card selection & navigation
   document.querySelectorAll("[data-select]").forEach((el) => {
     el.addEventListener("change", (ev) => {
       ev.stopPropagation();
@@ -1256,10 +1834,23 @@ function bindEvents() {
   document.querySelectorAll("[data-action]").forEach((el) => {
     el.addEventListener("click", () => {
       const act = (el as HTMLElement).dataset.action;
+      const radarItem = getRadarItemById(state.radarDrawerId);
+
       if (act === "refresh") void loadDashboard(true);
       else if (act === "do-recall") void runRecall();
       else if (act === "scan-orphans") void runOrphanScan();
-      else if (act === "close-drawer") {
+      else if (act === "close-radar-drawer") {
+        state.radarDrawerId = null;
+        render();
+      } else if (act === "refresh-radar-preview" && radarItem) {
+        void fetchRadarPreview(radarItem, true);
+      } else if (act === "radar-deep-related" && radarItem) {
+        void runRadarDeepRelated(radarItem);
+      } else if (act === "copy-deep-learn" && radarItem) {
+        copyText(buildDeepLearnPrompt(radarItem), "深度带学指令");
+      } else if (act === "attach-radar" && radarItem) {
+        void attachRadarToContext(radarItem);
+      } else if (act === "close-drawer") {
         state.drawerOpen = false;
         render();
       } else if (act === "open-config") {
@@ -1324,7 +1915,7 @@ function bindEvents() {
 
 // Register MCP App lifecycle handlers before connect()
 app.ontoolinput = ({ arguments: args }: any) => {
-  if (args?.tab && ["pulse", "audit", "recall", "views"].includes(args.tab)) {
+  if (args?.tab && ["radar", "pulse", "audit", "recall", "views"].includes(args.tab)) {
     state.activeTab = args.tab;
   }
   if (args?.query) {
@@ -1353,13 +1944,13 @@ async function boot() {
     const caps: any = app.getHostCapabilities() || {};
     state.canAttachContext = Boolean(caps.updateModelContext);
     state.canSendMessage = Boolean(caps.message);
+    state.canOpenLinks = Boolean(caps.openLinks);
   } catch (err: any) {
     state.error = `宿主连接失败: ${err?.message || err}`;
     render();
     return;
   }
 
-  // Fallback load in case entrypoint did not deliver structuredContent immediately
   window.setTimeout(() => {
     if (!state.dashboard && !state.error) {
       void loadDashboard(false);

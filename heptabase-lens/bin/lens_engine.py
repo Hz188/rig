@@ -19,6 +19,9 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -26,7 +29,9 @@ from typing import Any, Dict, List, Optional, Tuple
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE_CONFIG_PATH = PLUGIN_ROOT / "config.example.json"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "heptabase-lens" / "config.json"
+DEFAULT_RADAR_STATE_PATH = Path.home() / ".config" / "heptabase-lens" / "radar_state.json"
 DEFAULT_CACHE_PATH = Path.home() / ".cache" / "heptabase-lens" / "snapshot.json"
+DEFAULT_PREVIEW_CACHE_PATH = Path.home() / ".cache" / "heptabase-lens" / "radar_previews.json"
 
 READ_TYPE_MAP = {
     "note": "card",
@@ -64,6 +69,8 @@ ENGLISH_STOPWORDS = {
 DEFAULT_CONFIG: Dict[str, Any] = {
     "inbox_gc_days": 30,
     "recent_days": 14,
+    "radar_lookback_days": 30,
+    "radar_section_headings": ["每日 AI Infra 雷达", "每日雷达", "Daily Radar"],
     "whiteboard_cluster_threshold": 5,
     "todo_tag_keywords": ["Todo", "待办"],
     "exclude_archive_groups": ["Archive", "归档"],
@@ -125,6 +132,29 @@ def get_cache_path() -> Path:
     return Path(env).expanduser() if env else DEFAULT_CACHE_PATH
 
 
+def get_radar_state_path() -> Path:
+    env = os.environ.get("HEPTABASE_LENS_RADAR_STATE")
+    return Path(env).expanduser() if env else DEFAULT_RADAR_STATE_PATH
+
+
+def get_preview_cache_path() -> Path:
+    env = os.environ.get("HEPTABASE_LENS_PREVIEW_CACHE")
+    return Path(env).expanduser() if env else DEFAULT_PREVIEW_CACHE_PATH
+
+
+def resolve_firecrawl_bin() -> Optional[str]:
+    env_bin = os.environ.get("FIRECRAWL_LOCAL_BIN")
+    if env_bin and Path(env_bin).expanduser().is_file():
+        return str(Path(env_bin).expanduser())
+    for candidate in (
+        str(Path.home() / ".local" / "bin" / "firecrawl-local"),
+        shutil.which("firecrawl-local") or "",
+    ):
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return None
+
+
 def resolve_heptabase_bin() -> str:
     env_bin = os.environ.get("HEPTABASE_BIN")
     if env_bin and Path(env_bin).expanduser().is_file():
@@ -167,8 +197,14 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     out.update(cfg)
     out["inbox_gc_days"] = max(1, int(out.get("inbox_gc_days", 30)))
     out["recent_days"] = max(1, int(out.get("recent_days", 14)))
+    out["radar_lookback_days"] = max(1, min(180, int(out.get("radar_lookback_days", 30))))
     out["whiteboard_cluster_threshold"] = max(2, int(out.get("whiteboard_cluster_threshold", 5)))
-    for key in ("todo_tag_keywords", "exclude_archive_groups", "public_tag_keywords"):
+    for key in (
+        "todo_tag_keywords",
+        "exclude_archive_groups",
+        "public_tag_keywords",
+        "radar_section_headings",
+    ):
         val = out.get(key)
         if not isinstance(val, list):
             out[key] = DEFAULT_CONFIG[key]
@@ -576,6 +612,9 @@ def refresh_snapshot(preserve_backlinks: bool = True) -> Dict[str, Any]:
             "backlinkCount": prev_backlinks.get(cid),
         })
 
+    cfg_for_radar = load_config()
+    radar_items = collect_radar_items(enriched_cards, cfg_for_radar)
+
     snapshot = {
         "syncedAt": utc_now().isoformat(),
         "cliAvailable": True,
@@ -587,6 +626,7 @@ def refresh_snapshot(preserve_backlinks: bool = True) -> Dict[str, Any]:
         "cards": enriched_cards,
         "inbox": inbox_items,
         "whiteboards": whiteboards,
+        "radarItems": radar_items,
     }
     save_snapshot(snapshot)
     return snapshot
@@ -1310,9 +1350,492 @@ def run_saved_view(
     }
 
 
+def extract_arxiv_id(url: str) -> Optional[str]:
+    if not url:
+        return None
+    m = re.search(
+        r'(?:arxiv\.org/(?:abs|pdf|html)/|huggingface\.co/papers/|alphaxiv\.org/abs/)(\d{4}\.\d{4,5})(?:v\d+)?',
+        url,
+        re.IGNORECASE,
+    )
+    return m.group(1) if m else None
+
+
+def normalize_radar_id(url: str, date_str: str, title: str) -> str:
+    aid = extract_arxiv_id(url)
+    if aid:
+        return f"arxiv:{aid}"
+    if url:
+        try:
+            parsed = urllib.parse.urlsplit(url.strip())
+            q = urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
+            filtered_q = [
+                (k, v)
+                for k, v in q
+                if not k.lower().startswith("utm_") and k.lower() not in ("ref", "source")
+            ]
+            clean_path = parsed.path.rstrip("/") or "/"
+            return urllib.parse.urlunsplit(
+                (parsed.scheme.lower(), parsed.netloc.lower(), clean_path, urllib.parse.urlencode(filtered_q), "")
+            )
+        except Exception:
+            return url.strip().rstrip("/")
+    slug = re.sub(r'\s+', '-', title.strip().lower())[:48]
+    return f"journal:{date_str}:{slug}"
+
+
+def parse_radar_section(
+    raw_journal_content: str,
+    journal_date: str,
+    headings: List[str],
+) -> List[Dict[str, Any]]:
+    """Extract structured radar entries from a Journal's Radar section."""
+    parsed = parse_object_read(raw_journal_content)
+    lines = parsed["body"].splitlines()
+
+    heading_kws = [h.strip().lower() for h in headings if h.strip()]
+    in_section = False
+    section_lines: List[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            h_text = stripped[3:].strip().lower()
+            if any(kw in h_text for kw in heading_kws):
+                in_section = True
+                continue
+            elif in_section:
+                break
+        elif in_section:
+            section_lines.append(line)
+
+    if not section_lines:
+        return []
+
+    items: List[Dict[str, Any]] = []
+    # Match: - [Title](URL)｜来源：...｜🔥值得深度带学
+    link_re = re.compile(r'^\s*[-*]\s+\[([^\]]+)\]\((https?://[^)\s]+)\)(.*)$')
+    current: Optional[Dict[str, Any]] = None
+
+    for line in section_lines:
+        lm = link_re.match(line)
+        if lm:
+            title = lm.group(1).strip()
+            url = lm.group(2).strip()
+            tail = lm.group(3).strip()
+            parts = [p.strip(" []【】") for p in re.split(r'[｜|]', tail) if p.strip(" []【】")]
+
+            source = ""
+            tier = "deep"
+            tier_label = "🔥值得深度带学"
+            for part in parts:
+                if "来源" in part:
+                    source = re.sub(r'^来源[：:]\s*', '', part).strip()
+                elif "顺手" in part or "👀" in part or "了解" in part:
+                    tier = "skim"
+                    tier_label = part
+                elif "深度" in part or "🔥" in part or "带学" in part:
+                    tier = "deep"
+                    tier_label = part
+
+            if not source:
+                if "arxiv.org" in url.lower():
+                    source = "arXiv"
+                elif "alphaxiv.org" in url.lower():
+                    source = "alphaXiv"
+                elif "github.com" in url.lower():
+                    source = "开源"
+                else:
+                    source = "工程博客"
+
+            aid = extract_arxiv_id(url)
+            rid = normalize_radar_id(url, journal_date, title)
+            current = {
+                "id": rid,
+                "date": journal_date,
+                "title": title,
+                "url": url,
+                "arxivId": aid,
+                "source": source,
+                "tier": tier,
+                "tierLabel": tier_label,
+                "highlight": "",
+            }
+            items.append(current)
+            continue
+
+        if current is not None:
+            s = line.strip()
+            if not s or s.startswith("今日无"):
+                continue
+            hl = re.sub(r'^[-*]\s*', '', s)
+            hl = re.sub(r'^\*{0,2}亮点[：:]\*{0,2}\s*', '', hl)
+            if hl:
+                if current["highlight"]:
+                    current["highlight"] += " " + hl
+                else:
+                    current["highlight"] = hl
+
+    return items
+
+
+def collect_radar_items(
+    cards: List[Dict[str, Any]],
+    cfg: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Read recent Journals in parallel and extract all radar entries."""
+    lookback = int(cfg.get("radar_lookback_days", 30))
+    headings = cfg.get("radar_section_headings") or DEFAULT_CONFIG["radar_section_headings"]
+    today = datetime.datetime.now().date()
+    cutoff = (today - datetime.timedelta(days=lookback)).isoformat()
+
+    journal_dates: List[str] = []
+    date_re = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+    for c in cards:
+        if c.get("objectType") == "journal":
+            jid = str(c.get("id") or "")
+            if date_re.match(jid) and jid >= cutoff:
+                journal_dates.append(jid)
+
+    journal_dates = sorted(set(journal_dates), reverse=True)[:35]
+    if not journal_dates:
+        return []
+
+    def fetch_one(jdate: str) -> Tuple[str, List[Dict[str, Any]]]:
+        ok, data, _ = run_heptabase(
+            ["object", "read", "journal", jdate, "--offset", "0", "--limit", "250"],
+            timeout=15,
+        )
+        if not ok or not isinstance(data, dict):
+            return jdate, []
+        return jdate, parse_radar_section(str(data.get("content", "")), jdate, headings)
+
+    by_date: Dict[str, List[Dict[str, Any]]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        futs = [pool.submit(fetch_one, d) for d in journal_dates]
+        for fut in concurrent.futures.as_completed(futs):
+            jdate, parsed_items = fut.result()
+            if parsed_items:
+                by_date[jdate] = parsed_items
+
+    deduped: List[Dict[str, Any]] = []
+    seen = set()
+    for jdate in sorted(by_date.keys(), reverse=True):
+        for it in by_date[jdate]:
+            if it["id"] not in seen:
+                seen.add(it["id"])
+                deduped.append(it)
+    return deduped
+
+
+def load_radar_state() -> Dict[str, Any]:
+    path = get_radar_state_path()
+    if not path.is_file():
+        return {"items": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("items"), dict):
+            return data
+    except Exception:
+        pass
+    return {"items": {}}
+
+
+def save_radar_state(state_data: Dict[str, Any]) -> Dict[str, Any]:
+    path = get_radar_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return state_data
+
+
+def set_radar_status(
+    item_id: str,
+    status: str,
+    note: Optional[str] = None,
+) -> Dict[str, Any]:
+    valid = {"unread", "learning", "done", "skipped"}
+    if status not in valid:
+        raise ValueError(f"无效状态 {status}，可选: {', '.join(sorted(valid))}")
+    st = load_radar_state()
+    entry = dict(st["items"].get(item_id) or {})
+    entry["status"] = status
+    entry["updatedAt"] = utc_now().isoformat()
+    if note is not None:
+        entry["note"] = note
+    st["items"][item_id] = entry
+    save_radar_state(st)
+    return entry
+
+
+def match_related_cards_for_radar(
+    item: Dict[str, Any],
+    cards: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Fast local match between a radar item and existing Heptabase cards."""
+    title = item.get("title") or ""
+    highlight = item.get("highlight") or ""
+    arxiv_id = item.get("arxivId") or ""
+
+    # Distinctive primary name before colon (e.g., "FastRSI", "SMCCL", "Obscura", "PanPipe")
+    head_term = ""
+    if ":" in title:
+        cand = title.split(":", 1)[0].strip()
+        if 2 <= len(cand) <= 28 and len(cand.split()) <= 3:
+            head_term = cand.lower()
+
+    title_tokens = {t.lower() for t in extract_title_tokens(title)}
+    hl_tokens = {t.lower() for t in extract_title_tokens(highlight)}
+    search_tokens = title_tokens | (hl_tokens & {
+        "fsdp", "moe", "nccl", "rdma", "cuda", "triton", "sglang", "vllm",
+        "megatron", "deepseek", "rsi", "pdl", "alltoall", "allgather", "ep",
+        "eplb", "megamoe", "deepgemm", "cute", "tilelang", "kv", "grpo",
+        "perfsim", "rooflines", "roofline", "nsys", "ncu", "hopper", "blackwell",
+    })
+
+    scored: List[Tuple[int, str, Dict[str, Any]]] = []
+    for c in cards:
+        if c.get("objectType") == "journal":
+            continue
+        ctitle = c.get("title") or ""
+        clow = ctitle.lower()
+        score = 0
+        reasons: List[str] = []
+
+        if arxiv_id and arxiv_id in clow:
+            score += 10
+            reasons.append(f"arXiv {arxiv_id}")
+        if head_term and len(head_term) >= 3 and head_term in clow:
+            score += 6
+            reasons.append(head_term)
+
+        ctokens = {t.lower() for t in extract_title_tokens(ctitle)}
+        shared = sorted(search_tokens & ctokens)
+        if shared:
+            score += len(shared) * 2
+            reasons.extend(shared[:3])
+
+        if score >= 3:
+            scored.append((
+                score,
+                c.get("lastEditedTime") or "",
+                {
+                    "id": c["id"],
+                    "title": c["title"],
+                    "objectType": c["objectType"],
+                    "tags": c.get("tags", []),
+                    "lastEditedTime": c.get("lastEditedTime"),
+                    "matchReason": ", ".join(dict.fromkeys(reasons))[:60],
+                },
+            ))
+
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [row[2] for row in scored[:6]]
+
+
+def compute_radar(snapshot: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
+    raw_items = snapshot.get("radarItems")
+    if raw_items is None:
+        raw_items = collect_radar_items(snapshot.get("cards", []), cfg)
+        snapshot["radarItems"] = raw_items
+        try:
+            save_snapshot(snapshot)
+        except Exception:
+            pass
+
+    state_map = load_radar_state().get("items", {})
+    cards = snapshot.get("cards", [])
+    enriched: List[Dict[str, Any]] = []
+    counts = {"total": 0, "deep": 0, "skim": 0, "unread": 0, "learning": 0, "done": 0, "skipped": 0}
+
+    for it in raw_items:
+        st = state_map.get(it["id"]) or {}
+        status = st.get("status") or "unread"
+        related = match_related_cards_for_radar(it, cards)
+        row = {
+            **it,
+            "status": status,
+            "statusUpdatedAt": st.get("updatedAt"),
+            "note": st.get("note", ""),
+            "relatedCards": related,
+        }
+        enriched.append(row)
+        counts["total"] += 1
+        counts["deep" if it.get("tier") == "deep" else "skim"] += 1
+        if status in counts:
+            counts[status] += 1
+
+    return {
+        "lookbackDays": cfg.get("radar_lookback_days", 30),
+        "headings": cfg.get("radar_section_headings", []),
+        "counts": counts,
+        "items": enriched,
+    }
+
+
+def load_preview_cache() -> Dict[str, Any]:
+    path = get_preview_cache_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_preview_cache(cache: Dict[str, Any]) -> None:
+    path = get_preview_cache_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep newest 60 previews
+    if len(cache) > 60:
+        ordered = sorted(cache.items(), key=lambda kv: kv[1].get("fetchedAt", ""), reverse=True)[:60]
+        cache = dict(ordered)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def fetch_arxiv_api_metadata(arxiv_id: str) -> Optional[Dict[str, Any]]:
+    api_url = f"https://export.arxiv.org/api/query?id_list={urllib.parse.quote(arxiv_id)}"
+    req = urllib.request.Request(api_url, headers={"User-Agent": "heptabase-lens/0.1"})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            xml_bytes = resp.read()
+        root = ET.fromstring(xml_bytes)
+        ns = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
+        entry = root.find("atom:entry", ns)
+        if entry is None:
+            return None
+        title = re.sub(r'\s+', ' ', (entry.findtext("atom:title", "", ns) or "").strip())
+        summary = re.sub(r'\s+', ' ', (entry.findtext("atom:summary", "", ns) or "").strip())
+        published = (entry.findtext("atom:published", "", ns) or "")[:10]
+        comment = re.sub(r'\s+', ' ', (entry.findtext("arxiv:comment", "", ns) or "").strip())
+        authors = [
+            (a.findtext("atom:name", "", ns) or "").strip()
+            for a in entry.findall("atom:author", ns)
+        ]
+        authors = [a for a in authors if a]
+        if not summary:
+            return None
+        return {
+            "sourceMethod": "arxiv-api",
+            "title": title,
+            "authors": authors[:8],
+            "published": published,
+            "comment": comment,
+            "excerpt": summary,
+            "totalChars": len(summary),
+            "truncated": False,
+        }
+    except Exception:
+        return None
+
+
+def fetch_via_firecrawl(url: str, max_chars: int = 4500) -> Optional[Dict[str, Any]]:
+    fc_bin = resolve_firecrawl_bin()
+    if not fc_bin:
+        return None
+    env = os.environ.copy()
+    env["FIRECRAWL_CLOUD"] = "off"
+    try:
+        proc = subprocess.run(
+            [fc_bin, "scrape", url, "--markdown", "--browser", "never"],
+            capture_output=True,
+            text=True,
+            timeout=22,
+            env=env,
+            check=False,
+        )
+    except Exception:
+        return None
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0 or len(out) < 80:
+        return None
+    return {
+        "sourceMethod": "firecrawl-local",
+        "excerpt": out[:max_chars],
+        "totalChars": len(out),
+        "truncated": len(out) > max_chars,
+    }
+
+
+def fetch_radar_preview(
+    url: str,
+    arxiv_id: Optional[str] = None,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    """Fetch clean arXiv abstract or firecrawl-local Markdown preview for a radar URL."""
+    url = (url or "").strip()
+    if not url:
+        raise ValueError("缺少 URL")
+    aid = arxiv_id or extract_arxiv_id(url)
+
+    cache = load_preview_cache()
+    if not force_refresh and url in cache:
+        cached = dict(cache[url])
+        cached["fromCache"] = True
+        return cached
+
+    result: Optional[Dict[str, Any]] = None
+    if aid:
+        result = fetch_arxiv_api_metadata(aid)
+
+    if result is None:
+        fetch_url = f"https://arxiv.org/abs/{aid}" if aid else url
+        result = fetch_via_firecrawl(fetch_url)
+
+    if result is None:
+        # Lightweight stdlib fallback
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 heptabase-lens/0.1"})
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                html = resp.read(200_000).decode("utf-8", errors="ignore")
+            meta_desc = re.search(
+                r'<meta[^>]+name=["\'](?:description|citation_abstract)["\'][^>]+content=["\']([^"\']+)["\']',
+                html,
+                re.IGNORECASE,
+            )
+            cleaned = re.sub(r'<script[\s\S]*?</script>|<style[\s\S]*?</style>', ' ', html, flags=re.IGNORECASE)
+            cleaned = re.sub(r'<[^>]+>', ' ', cleaned)
+            cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+            text = (meta_desc.group(1).strip() + "\n\n" if meta_desc else "") + cleaned[:3000]
+            result = {
+                "sourceMethod": "http-fallback",
+                "excerpt": text.strip()[:3500],
+                "totalChars": len(cleaned),
+                "truncated": len(cleaned) > 3500,
+            }
+        except Exception as exc:
+            return {
+                "url": url,
+                "arxivId": aid,
+                "sourceMethod": "error",
+                "error": f"抓取预览失败（可能为外网受限或动态页面，仍可直接发起深度带学交给 Agent 处理）：{exc}",
+                "excerpt": "",
+                "fromCache": False,
+            }
+
+    payload = {
+        "url": url,
+        "arxivId": aid,
+        "fetchedAt": utc_now().isoformat(),
+        "fromCache": False,
+        **result,
+    }
+    cache[url] = payload
+    try:
+        save_preview_cache(cache)
+    except Exception:
+        pass
+    return payload
+
+
 def build_dashboard_payload(force_refresh: bool = False) -> Dict[str, Any]:
     cfg = load_config()
     snap = ensure_snapshot(force_refresh=force_refresh)
+    radar = compute_radar(snap, cfg)
     pulse = compute_pulse(snap, cfg)
     audit = compute_audit(snap, cfg)
 
@@ -1335,6 +1858,7 @@ def build_dashboard_payload(force_refresh: bool = False) -> Dict[str, Any]:
         "configPath": str(get_config_path()),
         "cachePath": str(get_cache_path()),
         "config": cfg,
+        "radar": radar,
         "pulse": pulse,
         "audit": audit,
         "savedViews": saved_views_summary,
