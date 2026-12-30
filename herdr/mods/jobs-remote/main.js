@@ -1,7 +1,7 @@
 // On-demand GPU AutoQueue (`aq`) Jobs & remote host status panel.
 // Zero background polling when closed or when no tasks are running/queued.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import {
   spaces,
   machines,
@@ -513,13 +513,15 @@ export default class JobsRemote extends View {
     this.logLines = [];
     this.logCommittedLines = [];
     this.logRawTail = "";
+    this.logLongest = 0;
     this.logInode = 0;
     this.logOffset = -1;
     this.logReqSeq = 0;
     this.logLoading = false;
+    this.logManualLoading = false;
     this.logFollow = false;
     this.logNeedScrollBottom = false;
-    this.logScroll = ScrollHandle.new();
+    this.logScroll = VirtualListScrollHandle.new();
     this.confirmCancelId = null;
     this.confirmBorrowId = null;
     this.lastFetchAt = 0;
@@ -585,9 +587,11 @@ export default class JobsRemote extends View {
     this.logLines = [];
     this.logCommittedLines = [];
     this.logRawTail = "";
+    this.logLongest = 0;
     this.logInode = 0;
     this.logOffset = -1;
     this.logLoading = false;
+    this.logManualLoading = false;
     this.logNeedScrollBottom = false;
   }
 
@@ -624,6 +628,11 @@ export default class JobsRemote extends View {
       ? [...this.logCommittedLines, tailDisplay].slice(-MAX_LOG_LINES)
       : [...this.logCommittedLines];
     this.logLines = out.length ? out : ["(日志为空)"];
+    let longest = 0;
+    for (const l of this.logLines) {
+      if (l.length > longest) longest = l.length;
+    }
+    this.logLongest = longest;
   }
 
   refresh(cx, force = false) {
@@ -697,12 +706,15 @@ export default class JobsRemote extends View {
 
     if (!task.log_path || !this.machine) {
       this.logLines = isQueued ? buildQueuedSummary() : ["该任务没有可用的日志文件路径"];
+      this.logLongest = Math.max(0, ...this.logLines.map(l => l.length));
       cx.notify();
       return;
     }
     if (isQueued) {
       this.logLines = buildQueuedSummary();
+      this.logLongest = Math.max(0, ...this.logLines.map(l => l.length));
       this.logLoading = false;
+      this.logManualLoading = false;
       this.logOffset = -1;
       cx.notify();
       return;
@@ -713,6 +725,7 @@ export default class JobsRemote extends View {
     const reqInode = incremental ? this.logInode : 0;
     const reqOffset = incremental ? this.logOffset : -1;
     this.logLoading = true;
+    this.logManualLoading = !silent;
     if (!silent) cx.notify();
     cx.spawn(async cx => {
       let changed = !silent;
@@ -731,6 +744,7 @@ export default class JobsRemote extends View {
             `路径: ${task.log_path}`,
             (r.stderr || "").trim(),
           ].filter(Boolean);
+          this.logLongest = Math.max(0, ...this.logLines.map(l => l.length));
           changed = true;
           return;
         }
@@ -743,6 +757,7 @@ export default class JobsRemote extends View {
             `路径: ${task.log_path}`,
             parsed.error || "",
           ].filter(Boolean);
+          this.logLongest = Math.max(0, ...this.logLines.map(l => l.length));
           changed = true;
           return;
         }
@@ -777,6 +792,7 @@ export default class JobsRemote extends View {
       } finally {
         if (this.selectedId === tid && this.logReqSeq === seq) {
           this.logLoading = false;
+          this.logManualLoading = false;
           if (changed) cx.notify();
         }
       }
@@ -1380,7 +1396,7 @@ export default class JobsRemote extends View {
         const selSt = String(selectedTask.state || "").toUpperCase();
         const selQueued = queuedStates.has(selSt);
         if (this.drawerTab === "log" && this.logNeedScrollBottom && this.logLines.length > 0) {
-          this.logScroll.scroll_to_item(this.logLines.length - 1);
+          this.logScroll.scroll_to_bottom();
           this.logNeedScrollBottom = false;
         }
         return el.child(
@@ -1447,20 +1463,30 @@ export default class JobsRemote extends View {
                 if (this.drawerTab === "detail") this.refresh(cx, true);
                 else this.loadTaskLog(selectedTask, cx, { incremental: false, forceScrollBottom: this.logFollow || this.isLogNearBottom() });
               })
-              .child((this.drawerTab === "detail" ? this.loading : this.logLoading) ? "…" : "刷新")))
-          .when(this.drawerTab === "log", body => body.child(
-            v_flex().id("job-log-body").flex_1().min_h(0).overflow_scrollbar().track_scroll(this.logScroll).p(8).gap(2)
-              .on_size_change((_size, cx) => {
-                if (this.logFollow && this.logLines.length > 0) {
-                  this.logScroll.scroll_to_item(this.logLines.length - 1);
-                  cx.notify();
-                }
-              })
-              .font_family(settings().font_family ?? "JetBrains Mono").text_size(Math.max(10.5, settings().font_size - 1.5))
-              .children(this.logLines.map((line, li) =>
-                div().id(`jlog-${li}`).flex_none().text_color(t.muted).child(line || " ")
-              ))
-          ))
+              .child((this.drawerTab === "detail" ? this.loading : this.logManualLoading) ? "…" : "刷新")))
+          .when(this.drawerTab === "log", body => {
+            const logFontSize = Math.max(10.5, settings().font_size - 1.5);
+            const logRowH = Math.ceil(logFontSize * 1.65);
+            const minW = Math.max(300, Math.ceil((this.logLongest || 0) * logFontSize * 0.65) + 24);
+            const lines = this.logLines;
+            return body.child(
+              div().id("job-log-body").flex_1().min_h(0).relative()
+                .font_family(settings().font_family ?? "JetBrains Mono").text_size(logFontSize)
+                .child(div().id("job-log-x").size_full().overflow_x_scrollbar()
+                  .child(div().w_full().min_w(minW).h_full().px(8).py(4)
+                    .child(v_virtual_list(
+                      "job-log-vlist",
+                      lines.length,
+                      logRowH,
+                      i => `${selectedTask.id}:${i}`,
+                      range => lines.slice(range.start, range.end).map((line, off) =>
+                        div().id(`jlog-${range.start + off}`).h(logRowH).flex().items_center().whitespace_nowrap()
+                          .text_color(t.muted).child(line || " ")
+                      )
+                    ).size_full().track_scroll(this.logScroll))))
+                .child(Scrollbar.vertical("job-log-vlist").viewport_from_layout().absolute().inset_0())
+            );
+          })
           .when(this.drawerTab === "detail", body => body.child(
             v_flex().id("job-detail-body").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(6)
               .children((() => {
