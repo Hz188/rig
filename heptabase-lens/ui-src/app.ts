@@ -55,6 +55,9 @@ interface State {
   drawerOpen: boolean;
   drawerLoading: boolean;
   drawerCard: any | null;
+  drawerRawMode: boolean;
+  // NotebookLM per-drawer selected formats
+  radarNlmFormats: Record<string, Record<string, boolean>>;
   // Config modal
   configOpen: boolean;
   configDraft: string;
@@ -96,6 +99,8 @@ const state: State = {
   drawerOpen: false,
   drawerLoading: false,
   drawerCard: null,
+  drawerRawMode: false,
+  radarNlmFormats: {},
   configOpen: false,
   configDraft: "",
   configSaving: false,
@@ -195,7 +200,194 @@ function fallbackCopy(text: string, label: string) {
   document.body.removeChild(ta);
 }
 
-const app = new App({ name: "Heptabase Lens", version: "0.2.0" }, {});
+const ALL_NLM_FORMATS = [
+  "音频概览",
+  "视频概览",
+  "演示文稿",
+  "思维导图",
+  "报告",
+  "信息图",
+  "闪卡",
+  "测验",
+  "网站",
+  "漫画",
+];
+
+function renderInlineMd(raw: string): string {
+  // Replace Heptabase <hepta-mention> and markdown inline tokens safely after escaping
+  const placeholders: string[] = [];
+  const stash = (html: string) => {
+    const idx = placeholders.length;
+    placeholders.push(html);
+    return `\u0000P${idx}\u0000`;
+  };
+
+  let s = raw;
+  // 1. Heptabase mentions: <hepta-mention type="card" id="...">Label</hepta-mention>
+  s = s.replace(
+    /<hepta-mention\s+type="([^"]+)"\s+id="([^"]+)">([\s\S]*?)<\/hepta-mention>/g,
+    (_m, mtype, mid, label) => {
+      if (mtype === "card" || mtype === "journal") {
+        const otype = mtype === "journal" ? "journal" : "note";
+        return stash(
+          `<span class="md-mention" data-open-card="${esc(mid)}" data-open-type="${esc(otype)}" title="点击打开卡片">↗ ${esc(label)}</span>`
+        );
+      }
+      return stash(`<span class="md-mention tag"># ${esc(label)}</span>`);
+    }
+  );
+  // 2. Inline code spans
+  s = s.replace(/`([^`\n]+)`/g, (_m, code) => stash(`<code>${esc(code)}</code>`));
+  // 3. Markdown links [text](url)
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label, url) =>
+    stash(`<a href="javascript:void(0)" data-open-url="${esc(url)}">${esc(label)} ↗</a>`)
+  );
+  // 4. Heptabase file embeds ![...](heptabase://...)
+  s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt, src) =>
+    stash(`<span class="pill">🖼 ${esc(alt || "内嵌图片/SVG")} (${esc(src.slice(0, 36))})</span>`)
+  );
+
+  // Escape remaining raw HTML
+  s = esc(s);
+  // Bold & italic
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+
+  // Restore placeholders
+  return s.replace(/\u0000P(\d+)\u0000/g, (_m, i) => placeholders[Number(i)] || "");
+}
+
+function renderMarkdown(raw: string): string {
+  if (!raw || !raw.trim()) return "";
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Fenced code block
+    if (trimmed.startsWith("```")) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      out.push(`<pre><code>${esc(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^([-*_]){3,}$/.test(trimmed)) {
+      out.push("<hr />");
+      i++;
+      continue;
+    }
+
+    // Headings
+    const hm = trimmed.match(/^(#{1,4})\s+(.*)$/);
+    if (hm) {
+      const lvl = hm[1].length;
+      out.push(`<h${lvl}>${renderInlineMd(hm[2])}</h${lvl}>`);
+      i++;
+      continue;
+    }
+
+    // Table (header | ... followed by | --- |)
+    if (
+      trimmed.includes("|") &&
+      i + 1 < lines.length &&
+      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+    ) {
+      const splitRow = (row: string) =>
+        row
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((c) => c.trim());
+      const headers = splitRow(line);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].trim().includes("|") && lines[i].trim() !== "") {
+        bodyRows.push(splitRow(lines[i]));
+        i++;
+      }
+      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineMd(h)}</th>`).join("")}</tr></thead>`;
+      const tbody = `<tbody>${bodyRows
+        .map((r) => `<tr>${r.map((c) => `<td>${renderInlineMd(c)}</td>`).join("")}</tr>`)
+        .join("")}</tbody>`;
+      out.push(`<div class="md-table-wrap"><table>${thead}${tbody}</table></div>`);
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith(">")) {
+      const qLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      out.push(`<blockquote>${qLines.map((q) => renderInlineMd(q)).join("<br />")}</blockquote>`);
+      continue;
+    }
+
+    // Unordered list / Task list
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        let txt = lines[i].replace(/^\s*[-*+]\s+/, "");
+        if (txt.startsWith("[ ] ")) txt = "☐ " + txt.slice(4);
+        else if (txt.startsWith("[x] ") || txt.startsWith("[X] ")) txt = "☑ " + txt.slice(4);
+        items.push(`<li>${renderInlineMd(txt)}</li>`);
+        i++;
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        const txt = lines[i].replace(/^\s*\d+\.\s+/, "");
+        items.push(`<li>${renderInlineMd(txt)}</li>`);
+        i++;
+      }
+      out.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    // Paragraph
+    const pLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() !== "" &&
+      !lines[i].trim().startsWith("#") &&
+      !lines[i].trim().startsWith("```") &&
+      !lines[i].trim().startsWith(">") &&
+      !/^\s*[-*+]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !/^([-*_]){3,}$/.test(lines[i].trim())
+    ) {
+      pLines.push(lines[i].trim());
+      i++;
+    }
+    out.push(`<p>${pLines.map((pl) => renderInlineMd(pl)).join("<br />")}</p>`);
+  }
+
+  return out.join("\n");
+}
+
+const app = new App({ name: "Heptabase 研学台", version: "0.3.0" }, {});
 
 async function callAppTool(name: string, args: Record<string, any> = {}): Promise<any> {
   const res: any = await app.callServerTool({ name, arguments: args });
@@ -228,6 +420,11 @@ function applyDashboard(payload: any) {
     state.recallQuery = payload.initialQuery;
     state.activeTab = "recall";
     void runRecall(payload.initialQuery);
+  }
+  if (payload.initialCardDetail) {
+    state.drawerCard = payload.initialCardDetail;
+    state.drawerOpen = true;
+    state.drawerLoading = false;
   }
   render();
 }
@@ -325,11 +522,22 @@ async function runRadarDeepRelated(item: any) {
   }
 }
 
+function getDefaultNlmFormats(): string[] {
+  const cfgList = state.dashboard?.config?.notebooklm_formats;
+  if (Array.isArray(cfgList) && cfgList.length > 0) return cfgList;
+  return [...ALL_NLM_FORMATS];
+}
+
+function getSelectedNlmFormats(itemId: string): string[] {
+  const map = state.radarNlmFormats[itemId];
+  if (!map) return getDefaultNlmFormats();
+  return ALL_NLM_FORMATS.filter((f) => map[f]);
+}
+
 function openRadarDrawer(itemId: string) {
   state.radarDrawerId = itemId;
   const item = getRadarItemById(itemId);
   if (item && !state.radarSelectedRelated[itemId]) {
-    // Pre-select up to 2 auto-matched related cards for convenient "以新带旧"
     const initSel: Record<string, SelectedCard> = {};
     for (const rc of (item.relatedCards || []).slice(0, 2)) {
       initSel[rc.id] = {
@@ -341,10 +549,74 @@ function openRadarDrawer(itemId: string) {
     }
     state.radarSelectedRelated[itemId] = initSel;
   }
+  if (item && !state.radarNlmFormats[itemId]) {
+    const defaults = new Set(getDefaultNlmFormats());
+    const fmap: Record<string, boolean> = {};
+    for (const f of ALL_NLM_FORMATS) fmap[f] = defaults.has(f);
+    state.radarNlmFormats[itemId] = fmap;
+  }
   render();
   if (item && !state.radarPreviews[itemId]) {
     void fetchRadarPreview(item, false);
   }
+}
+
+function buildNotebookLmUrl(item: any): string {
+  if (item?.arxivId) {
+    return `https://arxiv.org/pdf/${item.arxivId}`;
+  }
+  return String(item?.url || "");
+}
+
+function buildNotebookLmPrompt(item: any): string {
+  const formats = getSelectedNlmFormats(item.id);
+  const chosenFormats = formats.length > 0 ? formats : getDefaultNlmFormats();
+  const focusBase =
+    state.dashboard?.config?.notebooklm_focus_template ||
+    "面向底层系统工程师，聚焦核心死结、系统架构机制与关键实测数据，少客套废话。";
+  const srcUrl = buildNotebookLmUrl(item);
+  const shortTitle = String(item.title || "").split(":")[0].trim().slice(0, 36) || "Radar";
+  const nbTitle = item.arxivId ? `${shortTitle} (arXiv:${item.arxivId})` : `${shortTitle} (${item.date})`;
+
+  const lines: string[] = [
+    `请用浏览器帮我把每日雷达里的这篇公开资料送到我的 NotebookLM（https://notebook.google.com/）做多模态粗学预热：`,
+    ``,
+    `- 笔记本名称：${nbTitle}`,
+    `- 公开原文链接（走「添加来源 → 网站」直接粘贴导入，无需本地文件上传）：${srcUrl}`,
+    `- 原始雷达标题：${item.title}`,
+  ];
+  if (item.highlight) {
+    lines.push(`- 雷达亮点参考：${item.highlight}`);
+  }
+  lines.push(``);
+  lines.push(`请在 Studio 面板并行触发以下 ${chosenFormats.length} 项（均选简体中文「中文（简体）」）：`);
+  lines.push(`- ${chosenFormats.join("、")}`);
+  lines.push(``);
+  lines.push(`自定义引导词（有提示词框的形态均填入）：`);
+  lines.push(`「${focusBase}${item.highlight ? ` 重点讲清：${item.highlight}` : ""}」`);
+  lines.push(``);
+  lines.push(`注意：仅导入上述公开链接，不要上传我的私密/内部 Heptabase 笔记；全部触发开始生成后即刻把笔记本链接和各形态状态回报给我，无需长时间等待全部渲染结束。`);
+  return lines.join("\n");
+}
+
+async function launchNotebookLm(item: any) {
+  const prompt = buildNotebookLmPrompt(item);
+  if (item.status === "unread") {
+    void updateRadarStatus(item.id, "learning");
+  }
+  if (state.canSendMessage) {
+    try {
+      await app.sendMessage({
+        role: "user",
+        content: [{ type: "text", text: prompt }],
+      });
+      showToast("已将 NotebookLM 粗学指令发给当前对话");
+      return;
+    } catch (err: any) {
+      showToast(`直发失败，已改为复制指令: ${err?.message || err}`);
+    }
+  }
+  copyText(prompt, "NotebookLM 粗学指令（粘贴到对话即可自动建本生成）");
 }
 
 function buildDeepLearnPrompt(item: any): string {
@@ -731,8 +1003,11 @@ function renderRadarTab(d: any): string {
                     ${it.highlight ? `<div class="radar-hl">${esc(it.highlight)}</div>` : ""}
                     <div class="radar-actions">
                       <div class="radar-btns">
+                        <button class="nlm-btn" data-nlm-learn="${esc(it.id)}">
+                          ${state.canSendMessage ? "🎧 NotebookLM 粗学" : "🎧 复制粗学指令"}
+                        </button>
                         <button class="primary" data-deep-learn="${esc(it.id)}">
-                          ${state.canSendMessage ? "🚀 发起深度带学" : "📋 复制深度带学指令"}
+                          ${state.canSendMessage ? "🚀 深度带学" : "📋 复制带学指令"}
                         </button>
                         <button data-open-radar="${esc(it.id)}">速览与旧卡</button>
                         <button class="ghost" data-open-url="${esc(it.url)}">原文 ↗</button>
@@ -928,6 +1203,20 @@ function renderRadarDrawer(): string {
 
           <div class="panel">
             <div class="panel-head">
+              <div class="panel-title">🎧 NotebookLM 粗学形态 <span class="pill ok">已选 ${getSelectedNlmFormats(item.id).length}/${ALL_NLM_FORMATS.length}</span></div>
+              <button class="sm" data-action="nlm-toggle-all">全选 / 精简</button>
+            </div>
+            <div class="nlm-chip-grid">
+              ${ALL_NLM_FORMATS.map((f) => {
+                const on = Boolean((state.radarNlmFormats[item.id] || {})[f]);
+                return `<span class="nlm-chip ${on ? "active" : ""}" data-nlm-format="${esc(f)}">${on ? "✓ " : ""}${esc(f)}</span>`;
+              }).join("")}
+            </div>
+            <div class="panel-sub">默认读取本地 config.json 的 <code>notebooklm_formats</code>；仅导入公开原文链接（arXiv 自动转 PDF 链接）。</div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
               <div class="panel-title">卡片库关联旧卡 · 以新带旧 <span class="pill accent">已勾选 ${selectedRelCount}</span></div>
               <button class="sm" data-action="radar-deep-related" ${state.radarDeepRelatedLoading ? "disabled" : ""}>
                 ${state.radarDeepRelatedLoading ? "深搜中..." : "🔍 深搜卡片库"}
@@ -940,15 +1229,17 @@ function renderRadarDrawer(): string {
 
         <div class="drawer-foot">
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <button data-action="copy-deep-learn">复制带学指令</button>
+            <button class="nlm-btn" data-nlm-learn="${esc(item.id)}">
+              ${state.canSendMessage ? "🎧 送 NotebookLM 粗学" : "🎧 复制粗学指令"}
+            </button>
             ${
               state.canAttachContext
                 ? `<button data-action="attach-radar">附为对话上下文</button>`
-                : `<span class="panel-sub">在对话右侧栏打开可一键直发</span>`
+                : `<button data-action="copy-deep-learn">复制带学指令</button>`
             }
           </div>
           <button class="primary" data-deep-learn="${esc(item.id)}">
-            ${state.canSendMessage ? "🚀 发起深度带学（直发对话）" : "📋 复制深度带学指令"}
+            ${state.canSendMessage ? "🚀 发起深度带学（精学）" : "📋 复制深度带学指令"}
           </button>
         </div>
       </div>
@@ -1478,10 +1769,19 @@ function renderDrawer(): string {
 
           <div class="panel">
             <div class="panel-head">
-              <div class="panel-title">卡片内容预览</div>
-              <span class="panel-sub">${c.lineCount || 0} 行</span>
+              <div class="panel-title">卡片内容阅读 <span class="panel-sub" style="font-weight:400;">(${c.lineCount || 0} 行)</span></div>
+              <div class="mode-group">
+                <button class="mode-btn ${!state.drawerRawMode ? "active" : ""}" data-drawer-mode="rich">精排</button>
+                <button class="mode-btn ${state.drawerRawMode ? "active" : ""}" data-drawer-mode="raw">原文</button>
+              </div>
             </div>
-            <div class="prose">${esc(c.body || "(无文本内容，可能为 PDF/媒体卡，可点击下方带入对话让 Agent 读取)")}</div>
+            ${
+              c.body
+                ? state.drawerRawMode
+                  ? `<div class="prose">${esc(c.body)}</div>`
+                  : `<div class="md-view">${renderMarkdown(c.body)}</div>`
+                : `<div class="prose">(无文本内容，可能为 PDF/媒体卡，可点击下方带入对话让 Agent 读取)</div>`
+            }
           </div>
 
           <div class="panel">
@@ -1524,7 +1824,7 @@ function renderConfigModal(): string {
           ${state.configError ? `<div class="banner" style="margin-bottom:10px;border-radius:6px;">${esc(state.configError)}</div>` : ""}
           <textarea class="code-editor" id="config-json-editor">${esc(state.configDraft)}</textarea>
           <div class="panel-sub" style="margin-top:8px;">
-            可自定义字段：<code>radar_lookback_days</code>、<code>radar_section_headings</code>、<code>inbox_gc_days</code>、<code>recent_days</code>、<code>whiteboard_cluster_threshold</code>、<code>recall_buckets</code>、<code>saved_views</code>。
+            可自定义字段：<code>radar_lookback_days</code>、<code>radar_section_headings</code>、<code>notebooklm_formats</code>、<code>notebooklm_focus_template</code>、<code>inbox_gc_days</code>、<code>whiteboard_cluster_threshold</code>、<code>recall_buckets</code>、<code>saved_views</code>。
           </div>
         </div>
         <div class="drawer-foot">
@@ -1593,7 +1893,7 @@ function render() {
       <div class="brand">
         <span class="brand-icon">◎</span>
         <div>
-          <div class="brand-title">卡片库透视 · Heptabase Lens</div>
+          <div class="brand-title">Heptabase 研学台</div>
           <div class="sync-meta">
             <span class="dot ${dotCls}"></span>
             <span>同步于 ${esc(fmtRelative(d?.syncedAt))}</span>
@@ -1706,6 +2006,37 @@ function bindEvents() {
       const id = (el as HTMLElement).dataset.deepLearn || "";
       const item = getRadarItemById(id);
       if (item) void launchDeepLearn(item);
+    });
+  });
+
+  document.querySelectorAll("[data-nlm-learn]").forEach((el) => {
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const id = (el as HTMLElement).dataset.nlmLearn || "";
+      const item = getRadarItemById(id);
+      if (item) void launchNotebookLm(item);
+    });
+  });
+
+  document.querySelectorAll("[data-nlm-format]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const fmt = (el as HTMLElement).dataset.nlmFormat || "";
+      const rid = state.radarDrawerId;
+      if (!rid || !fmt) return;
+      if (!state.radarNlmFormats[rid]) {
+        const fmap: Record<string, boolean> = {};
+        for (const f of ALL_NLM_FORMATS) fmap[f] = true;
+        state.radarNlmFormats[rid] = fmap;
+      }
+      state.radarNlmFormats[rid][fmt] = !state.radarNlmFormats[rid][fmt];
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-drawer-mode]").forEach((el) => {
+    el.addEventListener("click", () => {
+      state.drawerRawMode = (el as HTMLElement).dataset.drawerMode === "raw";
+      render();
     });
   });
 
@@ -1841,6 +2172,17 @@ function bindEvents() {
       else if (act === "scan-orphans") void runOrphanScan();
       else if (act === "close-radar-drawer") {
         state.radarDrawerId = null;
+        render();
+      } else if (act === "nlm-toggle-all" && radarItem) {
+        const cur = getSelectedNlmFormats(radarItem.id);
+        const fmap: Record<string, boolean> = {};
+        if (cur.length === ALL_NLM_FORMATS.length) {
+          const core = new Set(["音频概览", "演示文稿", "信息图", "思维导图"]);
+          for (const f of ALL_NLM_FORMATS) fmap[f] = core.has(f);
+        } else {
+          for (const f of ALL_NLM_FORMATS) fmap[f] = true;
+        }
+        state.radarNlmFormats[radarItem.id] = fmap;
         render();
       } else if (act === "refresh-radar-preview" && radarItem) {
         void fetchRadarPreview(radarItem, true);

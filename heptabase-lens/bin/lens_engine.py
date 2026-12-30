@@ -71,6 +71,19 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "recent_days": 14,
     "radar_lookback_days": 30,
     "radar_section_headings": ["每日 AI Infra 雷达", "每日雷达", "Daily Radar"],
+    "notebooklm_formats": [
+        "音频概览",
+        "视频概览",
+        "演示文稿",
+        "思维导图",
+        "报告",
+        "信息图",
+        "闪卡",
+        "测验",
+        "网站",
+        "漫画",
+    ],
+    "notebooklm_focus_template": "面向底层系统工程师，聚焦核心死结、系统架构机制与关键实测数据，少客套废话。",
     "whiteboard_cluster_threshold": 5,
     "todo_tag_keywords": ["Todo", "待办"],
     "exclude_archive_groups": ["Archive", "归档"],
@@ -204,12 +217,15 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "exclude_archive_groups",
         "public_tag_keywords",
         "radar_section_headings",
+        "notebooklm_formats",
     ):
         val = out.get(key)
         if not isinstance(val, list):
             out[key] = DEFAULT_CONFIG[key]
         else:
             out[key] = [str(x).strip() for x in val if str(x).strip()]
+    if not isinstance(out.get("notebooklm_focus_template"), str) or not out["notebooklm_focus_template"].strip():
+        out["notebooklm_focus_template"] = DEFAULT_CONFIG["notebooklm_focus_template"]
     if not isinstance(out.get("recall_buckets"), list):
         out["recall_buckets"] = copy.deepcopy(DEFAULT_CONFIG["recall_buckets"])
     if not isinstance(out.get("saved_views"), list):
@@ -1554,6 +1570,7 @@ def set_radar_status(
     item_id: str,
     status: str,
     note: Optional[str] = None,
+    notebook_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     valid = {"unread", "learning", "done", "skipped"}
     if status not in valid:
@@ -1564,6 +1581,8 @@ def set_radar_status(
     entry["updatedAt"] = utc_now().isoformat()
     if note is not None:
         entry["note"] = note
+    if notebook_url is not None:
+        entry["notebookUrl"] = notebook_url.strip()
     st["items"][item_id] = entry
     save_radar_state(st)
     return entry
@@ -1658,6 +1677,7 @@ def compute_radar(snapshot: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, An
             "status": status,
             "statusUpdatedAt": st.get("updatedAt"),
             "note": st.get("note", ""),
+            "notebookUrl": st.get("notebookUrl", ""),
             "relatedCards": related,
         }
         enriched.append(row)

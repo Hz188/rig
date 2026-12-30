@@ -1,12 +1,12 @@
 {
   "name": "heptabase-lens",
-  "displayName": "卡片库透视",
-  "description": "只读 Heptabase 个人知识工作台 MCP App：自动聚合每日雷达情报并一键发起深度带学（含原文/arXiv 速览与关联旧卡），同时提供脉搏与待办、Tag-First 资产巡检、分层检索与定制 Saved Views。",
-  "version": "0.2.0",
+  "displayName": "Heptabase 研学台",
+  "description": "只读 Heptabase 个人研学工作台 MCP App：聚合每日雷达并支持一键送 NotebookLM 粗学与深度带学精学，同时提供卡片 Markdown 精排阅读、脉搏与待办、Tag-First 资产巡检与定制 Saved Views。",
+  "version": "0.3.0",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "打开卡片库透视，查看最近的每日雷达情报",
-    "列出最近未读的雷达条目，挑一条最硬核的带我深度带学",
-    "用卡片库透视按标签分桶检索我关于某个主题的历史沉淀"
+    "打开 Heptabase 研学台，查看最近的每日雷达",
+    "列出最近未读的雷达条目，送一条去 NotebookLM 粗学",
+    "用 Heptabase 研学台在右侧栏精排打开某张历史沉淀卡"
   ]
 }

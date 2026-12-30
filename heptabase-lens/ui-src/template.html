@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>卡片库透视 · Heptabase Lens</title>
+  <title>Heptabase 研学台</title>
   <style>
     :root {
       --bg-1: var(--color-background-primary, #0f141c);
@@ -757,6 +757,122 @@
       color: var(--accent);
       font-weight: 600;
     }
+
+    /* NotebookLM format chips */
+    .nlm-chip-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .nlm-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 9px;
+      border-radius: 99px;
+      border: 1px solid var(--bd-1);
+      background: var(--bg-1);
+      color: var(--fg-2);
+      font-size: 11.5px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .nlm-chip.active {
+      background: var(--ok-bg);
+      border-color: var(--ok);
+      color: var(--ok);
+      font-weight: 600;
+    }
+    button.nlm-btn {
+      background: var(--ok-bg);
+      border-color: var(--ok);
+      color: var(--ok);
+      font-weight: 600;
+    }
+    button.nlm-btn:hover:not(:disabled) {
+      filter: brightness(1.08);
+      background: var(--ok-bg);
+    }
+
+    /* Rich Markdown Reader */
+    .md-view {
+      background: var(--bg-2);
+      border: 1px solid var(--bd-2);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+      font-size: 13px;
+      line-height: 1.7;
+      color: var(--fg-1);
+      max-height: 540px;
+      overflow-y: auto;
+      word-break: break-word;
+    }
+    .md-view h1 { font-size: 17px; font-weight: 700; margin: 4px 0 10px; line-height: 1.35; border-bottom: 1px solid var(--bd-2); padding-bottom: 6px; }
+    .md-view h2 { font-size: 15px; font-weight: 680; margin: 14px 0 8px; line-height: 1.35; color: var(--accent); }
+    .md-view h3 { font-size: 13.5px; font-weight: 650; margin: 12px 0 6px; }
+    .md-view h4 { font-size: 13px; font-weight: 620; margin: 10px 0 4px; color: var(--fg-2); }
+    .md-view p { margin: 0 0 9px; }
+    .md-view ul, .md-view ol { margin: 0 0 9px; padding-left: 20px; }
+    .md-view li { margin-bottom: 4px; }
+    .md-view blockquote {
+      margin: 8px 0 10px;
+      padding: 7px 11px;
+      border-left: 3px solid var(--accent);
+      background: var(--bg-1);
+      color: var(--fg-2);
+      border-radius: 0 6px 6px 0;
+    }
+    .md-view pre {
+      margin: 8px 0 10px;
+      padding: 10px 12px;
+      background: var(--bg-1);
+      border: 1px solid var(--bd-2);
+      border-radius: 6px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 11.8px;
+      line-height: 1.5;
+    }
+    .md-view code {
+      font-family: var(--mono);
+      font-size: 11.8px;
+      background: var(--bg-3);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .md-view pre code { background: transparent; padding: 0; }
+    .md-view hr { border: none; border-top: 1px solid var(--bd-1); margin: 12px 0; }
+    .md-view a { color: var(--accent); text-decoration: none; }
+    .md-view a:hover { text-decoration: underline; }
+    .md-table-wrap { overflow-x: auto; margin: 8px 0 12px; }
+    .md-view table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .md-view th, .md-view td {
+      border: 1px solid var(--bd-1);
+      padding: 6px 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .md-view th { background: var(--bg-3); font-weight: 650; }
+    .md-mention {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 0 6px;
+      border-radius: 4px;
+      background: var(--accent-bg);
+      color: var(--accent);
+      font-weight: 550;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .md-mention:hover { filter: brightness(1.12); }
+    .md-mention.tag { background: var(--bg-3); color: var(--fg-2); cursor: default; }
     .hidden { display: none !important; }
   </style>
 </head>

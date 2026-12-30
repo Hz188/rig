@@ -31,7 +31,7 @@ import lens_engine as engine  # noqa: E402
 
 APP_URI = "ui://heptabase-lens/app.html"
 SERVER_NAME = "heptabase-lens"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.3.0"
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_HTML_PATH = PLUGIN_ROOT / "dist" / "app.html"
 
@@ -138,10 +138,17 @@ def tool_open_lens(args: Dict[str, Any]) -> Dict[str, Any]:
     payload = engine.build_dashboard_payload(force_refresh=force)
     initial_tab = args.get("tab") or "radar"
     initial_query = args.get("query") or ""
+    card_id = str(args.get("card_id") or "").strip()
+    object_type = str(args.get("object_type") or "").strip() or None
     payload["initialTab"] = initial_tab
     payload["initialQuery"] = initial_query
+    summary_text = summarize_radar_text(payload["radar"]) + "\n\n" + summarize_pulse_text(payload)
+    if card_id:
+        detail = engine.get_card_detail(card_id=card_id, object_type=object_type)
+        payload["initialCardDetail"] = detail
+        summary_text = f"已在 Heptabase 研学台右侧栏精排打开卡片：{detail['title']} ({card_id}，{detail['lineCount']} 行，{detail['backlinkCount']} 条反链)\n\n" + summary_text
     return {
-        "content": [{"type": "text", "text": summarize_radar_text(payload["radar"]) + "\n\n" + summarize_pulse_text(payload)}],
+        "content": [{"type": "text", "text": summary_text}],
         "structuredContent": payload,
     }
 
@@ -287,9 +294,12 @@ def tool_app_set_radar_status(args: Dict[str, Any]) -> Dict[str, Any]:
     item_id = str(args.get("item_id") or "").strip()
     status = str(args.get("status") or "").strip()
     note = args.get("note")
+    notebook_url = args.get("notebook_url")
     if not item_id or not status:
         raise ValueError("缺少 item_id 或 status")
-    entry = engine.set_radar_status(item_id=item_id, status=status, note=note)
+    entry = engine.set_radar_status(
+        item_id=item_id, status=status, note=note, notebook_url=notebook_url
+    )
     payload = engine.build_dashboard_payload(force_refresh=False)
     return {
         "content": [{"type": "text", "text": status}],
@@ -323,8 +333,8 @@ def tool_app_radar_related(args: Dict[str, Any]) -> Dict[str, Any]:
 TOOLS_SPEC: List[Dict[str, Any]] = [
     {
         "name": "open_lens",
-        "title": "卡片库透视",
-        "description": "打开 Heptabase 卡片库透视（只读驾驶舱与分层检索 UI 面板），支持每日脉搏、Inbox 超期预警、Tag 资产巡检、以新带旧分桶检索和自定义 Saved Views。",
+        "title": "Heptabase 研学台",
+        "description": "打开 Heptabase 研学台（只读个人研学工作台 UI 面板），支持每日雷达一键送 NotebookLM 粗学与深度带学精学、卡片 Markdown 精排阅读、脉搏待办、Tag 资产巡检与 Saved Views。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -337,6 +347,14 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                     "type": "string",
                     "description": "可选，打开即在分层检索中搜索该主题",
                 },
+                "card_id": {
+                    "type": "string",
+                    "description": "可选，打开研学台后立即在抽屉中精排展开指定 Heptabase 卡片（或 Journal 日期 YYYY-MM-DD）",
+                },
+                "object_type": {
+                    "type": "string",
+                    "description": "可选，配合 card_id 指定对象类型（note / journal / pdf / web）",
+                },
                 "refresh": {
                     "type": "boolean",
                     "description": "是否强制从 Heptabase CLI 刷新元数据快照（默认使用本地缓存秒开）",
@@ -348,8 +366,8 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
             "ui": {"resourceUri": APP_URI},
             "com.google.antigravity/ui": {
                 "entrypoints": [
-                    {"type": "aux_pane", "title": "卡片库透视"},
-                    {"type": "global", "title": "卡片库透视"},
+                    {"type": "aux_pane", "title": "Heptabase 研学台"},
+                    {"type": "global", "title": "Heptabase 研学台"},
                 ]
             },
         },
@@ -543,6 +561,7 @@ TOOLS_SPEC: List[Dict[str, Any]] = [
                 "item_id": {"type": "string"},
                 "status": {"type": "string", "enum": ["unread", "learning", "done", "skipped"]},
                 "note": {"type": "string"},
+                "notebook_url": {"type": "string"},
             },
             "required": ["item_id", "status"],
             "additionalProperties": False,
@@ -664,8 +683,8 @@ def handle_request(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "resources": [
                     {
                         "uri": APP_URI,
-                        "name": "Heptabase 卡片库透视",
-                        "description": "Read-only personal Heptabase dashboard and layered recall UI.",
+                        "name": "Heptabase 研学台",
+                        "description": "Read-only Heptabase research & learning workbench UI.",
                         "mimeType": "text/html;profile=mcp-app",
                         "_meta": {
                             "ui": {"prefersBorder": False},
