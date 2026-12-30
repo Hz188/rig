@@ -1,7 +1,7 @@
 // On-demand GPU AutoQueue (`aq`) Jobs & remote host status panel.
 // Zero background polling when closed or when no tasks are running/queued.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
   spaces,
   machines,
@@ -195,6 +195,81 @@ function stateStyle(state, t) {
   if (s === "FAILED" || s === "ERROR" || s === "TIMEOUT") return { label: s, color: t.ansi1, bg: t.ansi1 + "24" };
   return { label: s || "?", color: t.dim, bg: t.raised };
 }
+
+const MAX_LOG_LINES = 150;
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+function cleanLogLine(raw) {
+  if (!raw) return "";
+  const noAnsi = raw.replace(ANSI_RE, "");
+  if (!noAnsi.includes("\r")) return noAnsi;
+  const segs = noAnsi.split("\r");
+  for (let i = segs.length - 1; i >= 0; i--) {
+    if (segs[i].length > 0) return segs[i];
+  }
+  return "";
+}
+
+function compactRawTail(raw) {
+  if (!raw || raw.length <= 4096 || !raw.includes("\r")) return raw;
+  const trailingCr = raw.endsWith("\r");
+  const segs = raw.split("\r");
+  for (let i = segs.length - 1; i >= 0; i--) {
+    if (segs[i].length > 0) return trailingCr ? `${segs[i]}\r` : segs[i];
+  }
+  return "";
+}
+
+const TAIL_LOG_PY = `
+import json, os, sys
+
+path = sys.argv[1]
+last_inode = int(sys.argv[2])
+last_offset = int(sys.argv[3])
+max_bytes = 49152
+
+try:
+    st = os.stat(path)
+except OSError as e:
+    print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+    raise SystemExit(0)
+
+inode = int(st.st_ino)
+size = int(st.st_size)
+
+if last_offset >= 0 and inode == last_inode and size == last_offset:
+    print(json.dumps({"ok": True, "unchanged": True, "inode": inode, "offset": size}))
+    raise SystemExit(0)
+
+try:
+    with open(path, "rb") as f:
+        if last_offset >= 0 and inode == last_inode and size > last_offset and (size - last_offset) <= max_bytes:
+            f.seek(last_offset)
+            raw = f.read(size - last_offset)
+            mode = "append"
+        else:
+            start = max(0, size - max_bytes)
+            f.seek(start)
+            raw = f.read(size - start)
+            if start > 0:
+                nl = raw.find(b"\\n")
+                if nl >= 0:
+                    raw = raw[nl + 1:]
+            mode = "reset"
+except OSError as e:
+    print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+    raise SystemExit(0)
+
+text = raw.decode("utf-8", errors="replace")
+print(json.dumps({
+    "ok": True,
+    "unchanged": False,
+    "mode": mode,
+    "inode": inode,
+    "offset": size,
+    "text": text,
+}, ensure_ascii=False))
+`;
 
 const FETCH_JOBS_PY = `
 import concurrent.futures, json, os, subprocess
@@ -436,7 +511,15 @@ export default class JobsRemote extends View {
     this.selectedId = null;
     this.drawerTab = "log"; // "log" | "detail"
     this.logLines = [];
+    this.logCommittedLines = [];
+    this.logRawTail = "";
+    this.logInode = 0;
+    this.logOffset = -1;
+    this.logReqSeq = 0;
     this.logLoading = false;
+    this.logFollow = false;
+    this.logNeedScrollBottom = false;
+    this.logScroll = ScrollHandle.new();
     this.confirmCancelId = null;
     this.confirmBorrowId = null;
     this.lastFetchAt = 0;
@@ -476,6 +559,71 @@ export default class JobsRemote extends View {
       const hasActive = this.tasks.some(x => ["RUNNING", "QUEUED", "PENDING", "WAITING"].includes(String(x.state || "").toUpperCase()));
       if (hasActive) this.refresh(cx, false);
     });
+    // Lightweight 2.5s incremental log tail while watching a RUNNING task in the log drawer
+    cx.timer.every(2500, cx => {
+      if (window()?.active === false) return;
+      if (!this.selectedId || this.drawerTab !== "log" || !this.logFollow || this.logLoading) return;
+      const sel = this.tasks.find(x => x.id === this.selectedId);
+      if (!sel || !sel.log_path) return;
+      const st = String(sel.state || "").toUpperCase();
+      if (st !== "RUNNING") {
+        // Task left RUNNING state: fetch final bytes once, then stop polling
+        this.logFollow = false;
+        this.loadTaskLog(sel, cx, { incremental: true, silent: true });
+        return;
+      }
+      this.loadTaskLog(sel, cx, { incremental: true, silent: true });
+    });
+  }
+
+  close() {
+    this.logScroll?.release();
+  }
+
+  resetLogState() {
+    this.logReqSeq++;
+    this.logLines = [];
+    this.logCommittedLines = [];
+    this.logRawTail = "";
+    this.logInode = 0;
+    this.logOffset = -1;
+    this.logLoading = false;
+    this.logNeedScrollBottom = false;
+  }
+
+  isLogNearBottom() {
+    try {
+      const vp = this.logScroll.viewport_size();
+      const content = this.logScroll.content_size();
+      const off = this.logScroll.offset();
+      if (!vp || !content || vp.height <= 0) return true;
+      if (content.height <= vp.height + 4) return true;
+      return (off.y + vp.height) >= (content.height - 28);
+    } catch {
+      return true;
+    }
+  }
+
+  applyLogChunk(mode, text) {
+    if (mode === "reset") {
+      this.logCommittedLines = [];
+      this.logRawTail = "";
+    }
+    const combined = this.logRawTail + (text || "");
+    const parts = combined.split("\n");
+    const nextTail = compactRawTail(parts.pop() ?? "");
+    for (const rawLine of parts) {
+      this.logCommittedLines.push(cleanLogLine(rawLine));
+    }
+    if (this.logCommittedLines.length > MAX_LOG_LINES) {
+      this.logCommittedLines = this.logCommittedLines.slice(-MAX_LOG_LINES);
+    }
+    this.logRawTail = nextTail;
+    const tailDisplay = cleanLogLine(nextTail);
+    const out = tailDisplay
+      ? [...this.logCommittedLines, tailDisplay].slice(-MAX_LOG_LINES)
+      : [...this.logCommittedLines];
+    this.logLines = out.length ? out : ["(日志为空)"];
   }
 
   refresh(cx, force = false) {
@@ -505,9 +653,15 @@ export default class JobsRemote extends View {
         this.jobBookings = (parsed.bookings && typeof parsed.bookings === "object") ? parsed.bookings : {};
         this.error = parsed.error || null;
         this.lastFetchAt = Date.now();
-        if (this.selectedId) {
+        if (this.selectedId && this.drawerTab === "log" && !this.logLoading) {
           const hit = this.tasks.find(t => t.id === this.selectedId);
-          if (hit) this.loadTaskLog(hit, cx);
+          if (hit) {
+            const hitSt = String(hit.state || "").toUpperCase();
+            if (hitSt === "RUNNING" && this.logOffset < 0) {
+              this.logFollow = true;
+            }
+            this.loadTaskLog(hit, cx, { incremental: this.logOffset >= 0, silent: true });
+          }
         }
       } catch (e) {
         this.error = String(e);
@@ -518,8 +672,11 @@ export default class JobsRemote extends View {
     });
   }
 
-  loadTaskLog(task, cx) {
+  loadTaskLog(task, cx, opts = {}) {
     if (!task) return;
+    const incremental = Boolean(opts.incremental);
+    const silent = Boolean(opts.silent);
+    const forceScrollBottom = Boolean(opts.forceScrollBottom);
     const st = String(task.state || "").toUpperCase();
     const isQueued = ["QUEUED", "PENDING", "WAITING"].includes(st);
     const buildQueuedSummary = () => {
@@ -546,32 +703,82 @@ export default class JobsRemote extends View {
     if (isQueued) {
       this.logLines = buildQueuedSummary();
       this.logLoading = false;
+      this.logOffset = -1;
       cx.notify();
       return;
     }
     const tid = task.id;
     const m = this.machine;
+    const seq = ++this.logReqSeq;
+    const reqInode = incremental ? this.logInode : 0;
+    const reqOffset = incremental ? this.logOffset : -1;
     this.logLoading = true;
-    cx.notify();
+    if (!silent) cx.notify();
     cx.spawn(async cx => {
+      let changed = !silent;
       try {
-        const r = await exec("tail", ["-n", "80", task.log_path], { on: m, timeout: 6000 });
-        if (this.selectedId !== tid) return;
-        if (r.code !== 0) {
+        const r = await exec(
+          "python3",
+          ["-c", TAIL_LOG_PY, task.log_path, String(reqInode), String(reqOffset)],
+          { on: m, timeout: 6000 }
+        );
+        if (this.selectedId !== tid || this.logReqSeq !== seq) return;
+        if (r.code !== 0 || !r.stdout) {
+          this.logInode = 0;
+          this.logOffset = -1;
           this.logLines = [
             `日志暂不可读（可能尚未生成或已清理）`,
             `路径: ${task.log_path}`,
             (r.stderr || "").trim(),
           ].filter(Boolean);
-        } else {
-          const lines = (r.stdout || "").replace(/\n$/, "").split("\n");
-          this.logLines = lines.length ? lines : ["(日志为空)"];
+          changed = true;
+          return;
         }
+        const parsed = JSON.parse(r.stdout);
+        if (!parsed.ok) {
+          this.logInode = 0;
+          this.logOffset = -1;
+          this.logLines = [
+            `日志暂不可读（可能尚未生成或已清理）`,
+            `路径: ${task.log_path}`,
+            parsed.error || "",
+          ].filter(Boolean);
+          changed = true;
+          return;
+        }
+        if (parsed.unchanged) {
+          if (forceScrollBottom && this.logLines.length > 0) {
+            this.logNeedScrollBottom = true;
+            changed = true;
+          }
+          return;
+        }
+        // Check whether user manually scrolled up before mutating logLines
+        const wasNearBottom = this.isLogNearBottom();
+        this.logInode = Number(parsed.inode || 0);
+        this.logOffset = Number(parsed.offset ?? -1);
+        this.applyLogChunk(parsed.mode || "reset", parsed.text || "");
+        if (forceScrollBottom || parsed.mode === "reset" || !incremental) {
+          this.logNeedScrollBottom = true;
+        } else if (this.logFollow) {
+          if (wasNearBottom) {
+            this.logNeedScrollBottom = true;
+          } else {
+            // User scrolled up to inspect earlier lines: auto-pause follow without yanking scroll
+            this.logFollow = false;
+          }
+        }
+        changed = true;
       } catch (e) {
-        if (this.selectedId === tid) this.logLines = [`读取日志失败: ${e}`];
+        if (this.selectedId === tid && this.logReqSeq === seq) {
+          this.logLines = [`读取日志失败: ${e}`];
+          changed = true;
+        }
       } finally {
-        if (this.selectedId === tid) this.logLoading = false;
-        cx.notify();
+        if (this.selectedId === tid && this.logReqSeq === seq) {
+          this.logLoading = false;
+          if (changed) cx.notify();
+        }
       }
     });
   }
@@ -917,11 +1124,13 @@ export default class JobsRemote extends View {
               .on_click((_e, cx) => {
                 if (this.selectedId === task.id) {
                   this.selectedId = null;
-                  this.logLines = [];
+                  this.logFollow = false;
+                  this.resetLogState();
                 } else {
                   this.selectedId = task.id;
-                  this.logLines = [];
-                  this.loadTaskLog(task, cx);
+                  this.resetLogState();
+                  this.logFollow = isRunning;
+                  this.loadTaskLog(task, cx, { incremental: false, forceScrollBottom: true });
                 }
                 cx.notify();
               })
@@ -1008,7 +1217,11 @@ export default class JobsRemote extends View {
                     .tooltip("查看每台机器/每张卡的实时指标")
                     .on_click((_e, cx) => {
                       cx.stop_propagation();
-                      this.selectedId = task.id;
+                      if (this.selectedId !== task.id) {
+                        this.selectedId = task.id;
+                        this.resetLogState();
+                        this.logFollow = isRunning;
+                      }
                       this.drawerTab = "detail";
                       cx.notify();
                     })
@@ -1163,14 +1376,29 @@ export default class JobsRemote extends View {
           return out;
         })()))
       // Inline log tail + detail/GPU telemetry viewer when a task is selected
-      .when(Boolean(selectedTask), el => el.child(
+      .when(Boolean(selectedTask), el => {
+        const selSt = String(selectedTask.state || "").toUpperCase();
+        const selQueued = queuedStates.has(selSt);
+        if (this.drawerTab === "log" && this.logNeedScrollBottom && this.logLines.length > 0) {
+          this.logScroll.scroll_to_item(this.logLines.length - 1);
+          this.logNeedScrollBottom = false;
+        }
+        return el.child(
         v_flex().flex_1().min_h(130).max_h(280).border_t(1).border_color(t.border)
           .child(h_flex().h(26).flex_none().px(8).gap(5).items_center().bg(t.raised).border_b(1).border_color(t.border)
             .child(div().text_size(11).font_medium().text_color(t.foreground).flex_none().child(`t-${selectedTask.id}`))
             .child(div().id("job-drawer-log").px(5).py(0).rounded(4).cursor_pointer().text_size(10.5).flex_none()
               .bg(this.drawerTab === "log" ? t.selected : t.surface)
               .text_color(this.drawerTab === "log" ? t.accent : t.dim)
-              .on_click((_e, cx) => { this.drawerTab = "log"; cx.notify(); })
+              .on_click((_e, cx) => {
+                this.drawerTab = "log";
+                if (this.logOffset < 0 && !this.logLoading) {
+                  this.loadTaskLog(selectedTask, cx, { incremental: false, forceScrollBottom: true });
+                } else if (this.logLines.length > 0 && this.logFollow) {
+                  this.logNeedScrollBottom = true;
+                }
+                cx.notify();
+              })
               .child("日志"))
             .child(div().id("job-drawer-detail").px(5).py(0).rounded(4).cursor_pointer().text_size(10.5).flex_none()
               .bg(this.drawerTab === "detail" ? t.selected : t.surface)
@@ -1178,6 +1406,24 @@ export default class JobsRemote extends View {
               .on_click((_e, cx) => { this.drawerTab = "detail"; cx.notify(); })
               .child(Array.isArray(selectedTask.health?.cards) && selectedTask.health.cards.length ? "GPU/详情" : "详情"))
             .child(div().flex_1().min_w(0))
+            .when(this.drawerTab === "log" && Boolean(selectedTask.log_path) && !selQueued, e => e.child(
+              div().id("job-log-follow").px(5).py(0).rounded(4).cursor_pointer().text_size(10.5).flex_none()
+                .bg(this.logFollow ? t.ansi2 + "24" : t.surface)
+                .text_color(this.logFollow ? t.ansi2 : t.dim)
+                .hover(s => s.bg(this.logFollow ? t.ansi2 + "36" : t.hover).text_color(this.logFollow ? t.ansi2 : t.foreground))
+                .tooltip(this.logFollow
+                  ? "正在每 2.5s 增量跟随日志末尾（点击暂停；向上翻阅历史也会自动暂停）"
+                  : "开启自动跟随日志末尾并立即跳到底部")
+                .on_click((_e, cx) => {
+                  this.logFollow = !this.logFollow;
+                  if (this.logFollow) {
+                    this.logNeedScrollBottom = true;
+                    this.loadTaskLog(selectedTask, cx, { incremental: this.logOffset >= 0, silent: true, forceScrollBottom: true });
+                  }
+                  cx.notify();
+                })
+                .child(this.logFollow ? "● 跟随" : "跟随")
+            ))
             .when(Boolean(selectedTask.log_path), e => e.child(
               div().id("job-log-at").px(5).py(0).rounded(4).cursor_pointer().text_size(10.5).font_medium().text_color(t.accent).flex_none().hover(s => s.bg(t.selected))
                 .tooltip("将日志路径 @ 插入到当前会话")
@@ -1199,11 +1445,17 @@ export default class JobsRemote extends View {
             .child(div().id("job-log-reload").px(5).py(0).rounded(4).cursor_pointer().text_size(10.5).text_color(t.accent).flex_none().hover(s => s.bg(t.hover))
               .on_click((_e, cx) => {
                 if (this.drawerTab === "detail") this.refresh(cx, true);
-                else this.loadTaskLog(selectedTask, cx);
+                else this.loadTaskLog(selectedTask, cx, { incremental: false, forceScrollBottom: this.logFollow || this.isLogNearBottom() });
               })
               .child((this.drawerTab === "detail" ? this.loading : this.logLoading) ? "…" : "刷新")))
           .when(this.drawerTab === "log", body => body.child(
-            v_flex().id("job-log-body").flex_1().min_h(0).overflow_scrollbar().p(8).gap(2)
+            v_flex().id("job-log-body").flex_1().min_h(0).overflow_scrollbar().track_scroll(this.logScroll).p(8).gap(2)
+              .on_size_change((_size, cx) => {
+                if (this.logFollow && this.logLines.length > 0) {
+                  this.logScroll.scroll_to_item(this.logLines.length - 1);
+                  cx.notify();
+                }
+              })
               .font_family(settings().font_family ?? "JetBrains Mono").text_size(Math.max(10.5, settings().font_size - 1.5))
               .children(this.logLines.map((line, li) =>
                 div().id(`jlog-${li}`).flex_none().text_color(t.muted).child(line || " ")
@@ -1293,6 +1545,7 @@ export default class JobsRemote extends View {
                 return els;
               })())
           ))
-      ));
+      );
+      });
   }
 }
